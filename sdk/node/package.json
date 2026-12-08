@@ -1,0 +1,26 @@
+{
+  "name": "@hookstride/node",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Send events to Hookstride and verify signed deliveries from Node.js.",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

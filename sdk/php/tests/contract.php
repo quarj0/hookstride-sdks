@@ -1,0 +1,84 @@
+<?php
+declare(strict_types=1);
+
+use Hookstride\Client;
+use Hookstride\HookstrideException;
+use Hookstride\Verifier;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+function equal(mixed $actual, mixed $expected, string $case): void
+{
+    if ($actual !== $expected) {
+        throw new RuntimeException("Failed: $case");
+    }
+}
+
+function raises(string $exception, Closure $operation): Throwable
+{
+    try {
+        $operation();
+    } catch (Throwable $thrown) {
+        if ($thrown instanceof $exception) {
+            return $thrown;
+        }
+        throw $thrown;
+    }
+    throw new RuntimeException("Expected $exception.");
+}
+
+$sent = 0;
+$client = new Client('fixture-key', transport: static function (string $url, array $headers, string $body) use (&$sent): array {
+    equal($url, 'https://api.hookstride.com/api/v1/events/', 'API path');
+    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42'], 'authentication and idempotency');
+    equal(json_decode($body, true, flags: JSON_THROW_ON_ERROR), [
+        'endpoint' => 'destination-42', 'event_type' => 'order.completed', 'payload' => ['amount' => 250],
+    ], 'event request');
+    return [++$sent === 1 ? 201 : 200, '{"id":"event-42","status":"PENDING"}'];
+});
+
+$event = ['id' => 'event-42', 'status' => 'PENDING'];
+equal($client->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'initial acceptance');
+equal($client->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => false], 'idempotent acceptance');
+
+raises(InvalidArgumentException::class, static fn () => $client->sendEvent('destination-42', 'order.completed', [], "unsafe\r\ninput"));
+raises(InvalidArgumentException::class, static fn () => $client->sendEvent('destination-42', 'order.completed', INF, 'order-42'));
+raises(InvalidArgumentException::class, static fn () => new Client("bad\nkey"));
+foreach (['http://localhost', 'https://user@example.com', 'https://example.com/path', 'https://example.com/?'] as $invalidOrigin) {
+    raises(InvalidArgumentException::class, static fn () => new Client('fixture-key', $invalidOrigin));
+}
+equal($sent, 2, 'invalid inputs do not send');
+
+$invalid = new Client('fixture-key', transport: static fn () => [409, 'sensitive detail']);
+$err = raises(HookstrideException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
+equal($err->status, 409, 'conflict status');
+equal(str_contains($err->getMessage(), 'sensitive detail'), false, 'server detail omitted from errors');
+$invalid = new Client('fixture-key', transport: static fn () => [201, '{"id":3,"status":"PENDING"}']);
+raises(RuntimeException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
+
+$body = '{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}';
+$timestamp = '1796515200';
+// Golden bytes from the Django delivery contract, shared with the Node SDK.
+$signature = 'v1=eccca03c19670a02b243902d25c6fc84f43048d33aa7586ce4ea5d68ab84d864';
+$args = [$body, $timestamp, $signature, 'test-secret', 'test-event', 300, (int) $timestamp];
+equal(Verifier::verifyDelivery(...$args)?->data?->message, 'café', 'canonical envelope');
+equal(Verifier::verifyDelivery(...array_replace($args, [4 => 'another-event'])), null, 'header bound to signed ID');
+equal(Verifier::verifyDelivery(...array_replace($args, [0 => $body . ' '])), null, 'body bytes cannot change');
+equal(Verifier::verifyDelivery(...array_replace($args, [6 => (int) $timestamp + 301])), null, 'stale signature');
+equal(Verifier::verifyDelivery(...array_replace($args, [6 => (int) $timestamp - 301])), null, 'future signature');
+equal(Verifier::verifyDelivery(...array_replace($args, [1 => '0' . $timestamp])), null, 'noncanonical timestamp');
+equal(Verifier::verifyDelivery(...array_replace($args, [2 => $signature . ',' . $signature])), null, 'ambiguous signature list');
+
+$mapped = '{"message":"café"}';
+$mappedSignature = 'v1=' . hash_hmac('sha256', $timestamp . '.' . $mapped, 'test-secret');
+equal(Verifier::verifySignature($mapped, $timestamp, $mappedSignature, 'test-secret', 300, (int) $timestamp), true, 'mapped body authentication');
+equal(Verifier::verifyDelivery($mapped, $timestamp, $mappedSignature, 'test-secret', 'test-event', 300, (int) $timestamp), null, 'mapped body is not an envelope');
+
+if (isset($argv[1])) {
+    $live = new Client('fixture-key', $argv[1]);
+    equal($live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'local TLS request');
+    $err = raises(HookstrideException::class, static fn () => $live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'redirect'));
+    equal($err->status, 307, 'do not forward credentials through redirects');
+}
+
+echo "PHP SDK contract checks passed.\n";

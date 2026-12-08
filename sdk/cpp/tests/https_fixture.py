@@ -1,0 +1,84 @@
+"""Exercise the built SDK over verified loopback TLS; never call an outside host."""
+
+import http.server
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+
+def main() -> None:
+    openssl, executable = sys.argv[1:]
+    records: list[tuple] = []
+
+    class Receiver(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            key = self.headers.get("Idempotency-Key")
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            records.append((self.path, self.headers.get("Authorization"), key,
+                            self.headers.get("Content-Type"), body))
+            if key == "conflict":
+                code = 409
+            elif key == "redirect":
+                code = 302
+            else:
+                code = 201 if len(records) == 1 else 200
+            response = (
+                b'{"id":"event","status":"PENDING"}' if code in (200, 201) else b"private response"
+            )
+            self.send_response(code)
+            if code == 302:
+                self.send_header("Location", "/must-not-follow")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def do_GET(self):
+            # A 302 can rewrite POST to GET if accidental redirect following is enabled.
+            records.append((self.path, self.headers.get("Authorization"), None, None, None))
+            self.send_error(418)
+
+        def log_message(self, *_args):
+            pass
+
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server,
+    ):
+        cert, key = Path(folder) / "certificate.pem", Path(folder) / "key.pem"
+        subprocess.run(
+            [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+             "-keyout", str(key), "-out", str(cert)],
+            check=True, capture_output=True,
+        )
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+            subprocess.run([executable, f"https://127.0.0.1:{server.server_port}", str(cert)],
+                           check=True, timeout=25, env=env)
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+    expected = {
+        "endpoint": "58323a05-0abe-4d01-956e-d97f6e0b62bd",
+        "event_type": "payment.completed",
+        "payload": {"amount": 250},
+    }
+    assert records == [
+        ("/api/v1/events/", "Bearer test-api-key", idempotency, "application/json", expected)
+        for idempotency in ("payment-order-123", "payment-order-123", "conflict", "redirect")
+    ], "HTTPS fixture received an unexpected request"
+
+
+if __name__ == "__main__":
+    main()

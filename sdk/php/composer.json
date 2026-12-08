@@ -1,0 +1,18 @@
+{
+  "name": "hookstride/php",
+  "description": "Send events to Hookstride and verify signed webhook deliveries from PHP.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.2",
+    "ext-curl": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "Hookstride\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "@php tests/contract.php"
+  }
+}

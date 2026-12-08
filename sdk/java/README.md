@@ -1,0 +1,52 @@
+# Hookstride SDK for Java
+
+Submit events from Java and authenticate signed deliveries. Requires Java 17+ and Maven. This preview is not published to Maven Central.
+
+From a checkout, run `mvn -f sdk/java/pom.xml install`, then add the locally installed dependency:
+
+```xml
+<dependency>
+  <groupId>com.hookstride</groupId>
+  <artifactId>hookstride-java</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+## Send an event
+
+```java
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hookstride.sdk.HookstrideClient;
+
+var client = new HookstrideClient(System.getenv("HOOKSTRIDE_API_KEY"));
+var event = client.sendEvent(
+    System.getenv("HOOKSTRIDE_DESTINATION_ID"),
+    "order.paid",
+    new ObjectMapper().createObjectNode().put("orderId", "123"),
+    "order-123-paid");
+System.out.println(event.eventId());
+```
+
+Use a server-side project **delivery API key** and a destination from the same project. Use the same idempotency key and event data when retrying a timeout. A successful submission is acceptance, not delivery to your receiver. `event.created()` distinguishes a new event from an existing event returned on retry. `HookstrideException.status()` exposes an HTTP rejection, such as 409 if the key was already used for different data. The SDK does not retry automatically.
+
+## Authenticate a delivery
+
+Supply the exact request bytes from your HTTP framework and the unmodified values of the `X-Webhook-Timestamp`, `X-Webhook-Signature`, and `X-Webhook-Id` headers. Reject repeated instances of these headers in your HTTP adapter. The signing secret is specific to the destination and is not the project delivery key.
+
+```java
+import com.hookstride.sdk.WebhookVerifier;
+
+var delivery = WebhookVerifier.verifyDelivery(
+    rawRequestBytes, timestampHeader, signatureHeader,
+    System.getenv("HOOKSTRIDE_SIGNING_SECRET"), webhookIdHeader);
+if (delivery.isEmpty()) {
+    // Return HTTP 401; do not apply side effects.
+} else {
+    var envelope = delivery.get();
+    // Deduplicate by envelope.eventId() before applying side effects.
+}
+```
+
+The default timestamp tolerance is five minutes in either direction. For raw or mapped payloads, use `verifySignature`, which authenticates the bytes and timestamp only. A mapped payload can include `event.id` in its signed body for deduplication; don't trust an unsigned ID or type header by itself.
+
+Run the tests with `mvn -f sdk/java/pom.xml verify`. The contract tests use fixed, synthetic request data and never send webhooks.

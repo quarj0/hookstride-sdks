@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.21)
+project(hookstride_consumer LANGUAGES CXX)
+find_package(hookstride 0.1 CONFIG REQUIRED)
+add_executable(consumer smoke.cpp)
+target_link_libraries(consumer PRIVATE hookstride::hookstride)
