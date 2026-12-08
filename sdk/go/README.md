@@ -1,10 +1,20 @@
 # Hookstride SDK for Go
 
-Submit events and verify signed Hookstride deliveries from a Go service. The SDK uses the Go standard library and requires Go 1.23 or later. It has not been published. To use an app checkout locally, run this in your application module:
+Submit events and verify signed Hookstride deliveries from a Go service. The SDK uses the Go standard library and requires Go 1.23 or later.
+
+## Install
+
+From your application module, run:
+
+```sh
+go get github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
+```
+
+To test local changes to an SDK checkout, add a temporary replacement in your application module:
 
 ```sh
 go mod edit -replace github.com/quarj0/hookstride-sdks/sdk/go=/path/to/checkout/sdk/go
-go mod edit -require github.com/quarj0/hookstride-sdks/sdk/go@v0.0.0
+go mod edit -require github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
 ```
 
 ## Send an event
