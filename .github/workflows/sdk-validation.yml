@@ -1,0 +1,275 @@
+# Validation-only SDK contracts. No secrets, packaging publication, tag or release job.
+name: SDK validation (no publication)
+
+on:
+  push:
+    branches: [fix/v2-sdk-transport-migration]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-validation-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+
+  cpp:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y g++ cmake libcurl4-openssl-dev libssl-dev nlohmann-json3-dev
+      - name: Build and run offline HTTPS and signature contracts
+        run: |
+          cmake -S sdk/cpp -B "$RUNNER_TEMP/hookstride-cpp" -DCMAKE_BUILD_TYPE=Release -DCMAKE_IGNORE_PREFIX_PATH=/usr/local
+          cmake --build "$RUNNER_TEMP/hookstride-cpp" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/hookstride-cpp" --output-on-failure
+      - name: Install and build an independent consumer
+        run: |
+          cmake --install "$RUNNER_TEMP/hookstride-cpp" --prefix "$RUNNER_TEMP/hookstride-installed"
+          cmake -S sdk/cpp/tests/installed -B "$RUNNER_TEMP/hookstride-consumer" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/hookstride-installed" -DCMAKE_IGNORE_PREFIX_PATH=/usr/local
+          cmake --build "$RUNNER_TEMP/hookstride-consumer" --parallel 2
+          "$RUNNER_TEMP/hookstride-consumer/consumer"
+
+  go:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: sdk/go/go.mod
+          cache: false
+      - name: Test the SDK through its exported API
+        working-directory: sdk/go
+        env:
+          GOPROXY: "off"
+          GOTOOLCHAIN: "local"
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+          go build ./...
+
+  java:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ["21", "25"]
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Run offline contract fixtures and package SDK
+        working-directory: sdk/java
+        run: mvn --batch-mode --no-transfer-progress verify
+      - name: Compile and run an external consumer of the packaged jar
+        working-directory: sdk/java
+        run: |
+          set -euo pipefail
+          mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath
+          classpath="target/hookstride-java-0.1.0-SNAPSHOT.jar:$(cat target/runtime-classpath)"
+          javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/ConsumerSmoke.java
+          java -cp "$classpath:target" ConsumerSmoke
+
+  node:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify SDK contracts without network requests
+        working-directory: sdk/node
+        run: npm test
+      - name: Pack and import the SDK as an offline consumer
+        working-directory: sdk/node
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -r -- "$tmp"' EXIT
+          archive="$(npm pack --ignore-scripts --pack-destination "$tmp" --silent)"
+          test -n "$archive"
+          cd "$tmp"
+          printf '{"private":true,"type":"module"}\n' > package.json
+          npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock "./$archive"
+          test -f node_modules/@hookstride/node/index.d.ts
+          test ! -f node_modules/@hookstride/node/index.test.js
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { Hookstride, HookstrideError, verifyDelivery, verifySignature } from "@hookstride/node";
+            for (const item of [Hookstride, HookstrideError, verifyDelivery, verifySignature]) {
+              assert.equal(typeof item, "function");
+            }
+          '
+
+  php:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: sdk/php
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify Composer metadata and autoloading
+        env:
+          COMPOSER_DISABLE_NETWORK: "1"
+        run: |
+          set -euo pipefail
+          php -v
+          composer validate --strict
+          composer install --no-interaction --no-plugins --no-scripts
+          find src tests -name '*.php' -exec php -l '{}' \;
+      - name: Run SDK contracts and verify HTTPS transport against loopback
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          pid=""
+          trap 'if [[ -n "$pid" ]]; then kill "$pid" || true; fi; rm -rf -- "$tmp"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext "subjectAltName=DNS:localhost" -out "$tmp/cert.pem" -keyout "$tmp/key.pem"
+          python3 tests/tls_fixture.py "$tmp/cert.pem" "$tmp/key.pem" "$tmp/port" &
+          pid=$!
+          for _ in {1..25}; do
+            [[ -s "$tmp/port" ]] && break
+            sleep 0.2
+          done
+          test -s "$tmp/port"
+          NO_PROXY=localhost php -d "curl.cainfo=$tmp/cert.pem" tests/contract.php "https://localhost:$(cat "$tmp/port")"
+
+  python:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build package and verify the offline consumer
+        working-directory: sdk/python
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -r -- "$tmp"' EXIT
+          python -m pip wheel --disable-pip-version-check --no-deps . -w "$tmp/wheel"
+          python -m pip install --disable-pip-version-check --no-index --no-deps \
+            --target "$tmp/consumer" "$tmp"/wheel/*.whl
+          PYTHONPATH="$tmp/consumer" python -m unittest discover -s tests -v
+          PYTHONPATH="$tmp/consumer" python -c \
+            'from importlib.resources import files; assert files("hookstride").joinpath("py.typed").is_file()'
+
+  ruby:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: sdk/ruby
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and install the gem; verify its public API over loopback TLS
+        run: |
+          set -euo pipefail
+          ruby --version
+          tmp="$(mktemp -d)"
+          pid=""
+          trap 'if [[ -n "$pid" ]]; then kill "$pid" || true; fi; rm -rf -- "$tmp"' EXIT
+          find lib test -name '*.rb' -exec ruby -c '{}' \;
+          gem build --strict hookstride.gemspec --output "$tmp/hookstride.gem"
+          gem install --local --no-document --install-dir "$tmp/gems" "$tmp/hookstride.gem"
+          GEM_PATH="$tmp/gems:$(gem env gempath)"
+          export GEM_PATH
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext "subjectAltName=DNS:localhost" -out "$tmp/cert.pem" -keyout "$tmp/key.pem"
+          python3 test/tls_fixture.py "$tmp/cert.pem" "$tmp/key.pem" "$tmp/port" &
+          pid=$!
+          for _ in {1..25}; do
+            [[ -s "$tmp/port" ]] && break
+            sleep 0.2
+          done
+          test -s "$tmp/port"
+          SSL_CERT_FILE="$tmp/cert.pem" ruby test/contract.rb "https://localhost:$(cat "$tmp/port")"
+
+  rust:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify disposable GitHub-hosted runner
+        working-directory: ${{ github.workspace }}
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - name: Test public SDK and verified request contracts
+        working-directory: sdk/rust
+        run: cargo test
+      - name: Verify unpublished package
+        working-directory: sdk/rust
+        run: cargo package --allow-dirty
