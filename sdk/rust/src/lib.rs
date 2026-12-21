@@ -98,7 +98,7 @@ impl Hookstride {
         {
             return Err(ClientError::InvalidOrigin);
         }
-        events.set_path("/api/v1/events/");
+        events.set_path("/api/v2/events/");
         let http = reqwest::Client::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -244,7 +244,7 @@ mod tests {
             idempotency_key: "order-123",
         }).unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
-        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v1/events/");
+        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v2/events/");
         assert_eq!(request.headers()[AUTHORIZATION], "Bearer test-key");
         assert!(request.headers()[AUTHORIZATION].is_sensitive());
         assert_eq!(request.headers()["Idempotency-Key"], "order-123");

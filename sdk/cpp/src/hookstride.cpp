@@ -55,7 +55,7 @@ std::string event_url(const std::string& origin) {
 
     owned<CURLU, curl_url_cleanup> parsed(curl_url());
     if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, origin.c_str(), 0) != CURLUE_OK ||
-        curl_url_set(parsed.get(), CURLUPART_PATH, "/api/v1/events/", 0) != CURLUE_OK) {
+        curl_url_set(parsed.get(), CURLUPART_PATH, "/api/v2/events/", 0) != CURLUE_OK) {
         throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     }
     char* raw = nullptr;

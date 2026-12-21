@@ -12,7 +12,7 @@ class Fixture(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length))
         if (
-            self.path != "/api/v1/events/"
+            self.path != "/api/v2/events/"
             or self.headers.get("Authorization") != "Bearer fixture-key"
             or self.headers.get("Content-Type") != "application/json"
             or payload != {

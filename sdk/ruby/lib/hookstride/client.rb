@@ -39,7 +39,7 @@ module Hookstride
       unless @endpoint.hostname && (1..65_535).cover?(@endpoint.port)
         raise ArgumentError, "base_url must be a valid HTTPS origin."
       end
-      @endpoint.path = "/api/v1/events/"
+      @endpoint.path = "/api/v2/events/"
       @api_key = api_key.dup.freeze
       @transport = transport || method(:post)
       raise ArgumentError, "transport must respond to call." unless @transport.respond_to?(:call)

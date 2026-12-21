@@ -39,7 +39,7 @@ class ContractTest {
     void sendsDocumentedRequestAndDistinguishesNewAndExistingEvent() throws Exception {
         var times = new AtomicInteger();
         var sender = new HookstrideClient("test-key", ORIGIN, request -> {
-            assertEquals("https://api.hookstride.com/api/v1/events/", request.uri().toString());
+            assertEquals("https://api.hookstride.com/api/v2/events/", request.uri().toString());
             assertEquals("POST", request.method());
             assertEquals(Duration.ofSeconds(15), request.timeout().orElseThrow());
             assertEquals("Bearer test-key", request.headers().firstValue("Authorization").orElseThrow());

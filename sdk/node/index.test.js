@@ -15,7 +15,7 @@ test("sends the documented request and distinguishes initial acceptance and idem
     payload: { amount: 250 }, idempotencyKey: "payment-order-123" };
   let count = 0;
   const client = new Hookstride({ apiKey: "test-api-key", fetch: async (url, init) => {
-    assert.equal(url, "https://api.hookstride.com/api/v1/events/");
+    assert.equal(url, "https://api.hookstride.com/api/v2/events/");
     assert.equal(init.method, "POST");
     assert.equal(init.redirect, "error");
     assert(init.signal instanceof AbortSignal);

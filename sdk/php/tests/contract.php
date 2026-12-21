@@ -29,7 +29,7 @@ function raises(string $exception, Closure $operation): Throwable
 
 $sent = 0;
 $client = new Client('fixture-key', transport: static function (string $url, array $headers, string $body) use (&$sent): array {
-    equal($url, 'https://api.hookstride.com/api/v1/events/', 'API path');
+    equal($url, 'https://api.hookstride.com/api/v2/events/', 'API path');
     equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42'], 'authentication and idempotency');
     equal(json_decode($body, true, flags: JSON_THROW_ON_ERROR), [
         'endpoint' => 'destination-42', 'event_type' => 'order.completed', 'payload' => ['amount' => 250],

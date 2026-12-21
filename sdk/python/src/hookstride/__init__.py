@@ -81,7 +81,7 @@ class Hookstride:
         ).encode("utf-8")
         connection = HTTPSConnection(self._host, port=self._port, timeout=self._timeout)
         try:
-            connection.request("POST", "/api/v1/events/", body, {
+            connection.request("POST", "/api/v2/events/", body, {
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
                 "Idempotency-Key": idempotency_key,

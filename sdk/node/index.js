@@ -27,7 +27,7 @@ export class Hookstride {
     }
     if (typeof fetch !== "function") throw new TypeError("A fetch function is required.");
     this.#key = apiKey;
-    this.#events = new URL("/api/v1/events/", url).href;
+    this.#events = new URL("/api/v2/events/", url).href;
     this.#fetch = fetch;
   }
 

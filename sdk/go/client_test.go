@@ -20,7 +20,7 @@ import (
 func TestSendEvent(t *testing.T) {
 	var writes atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/events/" ||
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/events/" ||
 			r.Header.Get("Authorization") != "Bearer test-key" ||
 			r.Header.Get("Idempotency-Key") != "order-123-paid" ||
 			r.Header.Get("Content-Type") != "application/json" {

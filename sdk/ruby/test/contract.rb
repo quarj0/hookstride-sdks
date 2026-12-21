@@ -18,7 +18,7 @@ fixture_payload = { "amount" => 250 }
 arguments = { endpoint: "destination-42", event_type: "order.completed", payload: fixture_payload, idempotency_key: "order-42" }
 calls = 0
 client = Hookstride::Client.new(api_key: "fixture-key", transport: lambda { |uri, headers, body|
-  equal(uri.to_s, "https://api.hookstride.com/api/v1/events/", "canonical endpoint")
+  equal(uri.to_s, "https://api.hookstride.com/api/v2/events/", "canonical endpoint")
   equal(headers, { "Authorization" => "Bearer fixture-key", "Content-Type" => "application/json", "Idempotency-Key" => "order-42" }, "header contract")
   equal(JSON.parse(body), { "endpoint" => "destination-42", "event_type" => "order.completed", "payload" => fixture_payload }, "payload contract")
   calls += 1

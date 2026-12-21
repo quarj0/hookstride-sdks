@@ -30,7 +30,7 @@ class ClientTest(unittest.TestCase):
 
         build_connection.assert_called_with("api.hookstride.com", port=None, timeout=15.0)
         method, path, body, headers = conn.request.call_args.args
-        self.assertEqual((method, path), ("POST", "/api/v1/events/"))
+        self.assertEqual((method, path), ("POST", "/api/v2/events/"))
         self.assertEqual(json.loads(body), {
             "endpoint": "destination-id", "event_type": "payment.completed",
             "payload": {"amount": 250},

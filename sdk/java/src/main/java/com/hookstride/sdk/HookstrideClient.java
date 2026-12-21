@@ -57,7 +57,7 @@ public final class HookstrideClient {
             throw new IllegalArgumentException("Origin must be HTTPS with no credentials, path, query or fragment.");
         }
         this.apiKey = apiKey;
-        this.eventUrl = origin.resolve("/api/v1/events/");
+        this.eventUrl = origin.resolve("/api/v2/events/");
         this.exchange = Objects.requireNonNull(exchange);
     }
 

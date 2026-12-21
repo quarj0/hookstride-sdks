@@ -40,7 +40,7 @@ final class Client
             throw new InvalidArgumentException('Base URL must be an HTTPS origin without credentials or a path.');
         }
 
-        $this->eventsUrl = rtrim($baseUrl, '/') . '/api/v1/events/';
+        $this->eventsUrl = rtrim($baseUrl, '/') . '/api/v2/events/';
         $this->transport = $transport === null
             ? self::post(...)
             : Closure::fromCallable($transport);

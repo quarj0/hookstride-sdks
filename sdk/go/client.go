@@ -47,7 +47,7 @@ func New(config Config) (*Client, error) {
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
 		return nil, errors.New("hookstride: base URL must be an HTTPS origin without credentials or a path")
 	}
-	u.Path = "/api/v1/events/"
+	u.Path = "/api/v2/events/"
 	client := http.Client{}
 	if config.HTTPClient != nil {
 		client.Transport = config.HTTPClient.Transport
