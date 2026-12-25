@@ -36,3 +36,13 @@ For the standard envelope, `verify_delivery` also checks that the signed event I
 ## Check locally
 
 Run `cargo test --manifest-path sdk/rust/Cargo.toml` from the repository root. The tests use synthetic data and do not contact Hookstride.
+
+### Credit exhaustion receipts
+
+The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+is accepted but not queued: its status is `held_for_credits` and it includes the
+immutable `credit_hold_expires_at` deadline. Replenish existing credits before
+expiry; ordinary retries of the same ID are not newly charged. A repeated
+idempotency key returns the original receipt. HTTP 429 remains retryable
+non-acceptance; never generate a different key merely because the request was
+uncertain. `created` is true for new 201/202 receipts, not proof of delivery.

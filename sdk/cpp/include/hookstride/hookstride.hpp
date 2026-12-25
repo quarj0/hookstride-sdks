@@ -21,6 +21,7 @@ struct event_acceptance {
     std::string id;
     std::string status;
     bool created;
+    std::string credit_hold_expires_at;
 };
 
 class request_error : public std::runtime_error {

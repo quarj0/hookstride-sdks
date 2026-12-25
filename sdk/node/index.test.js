@@ -20,13 +20,32 @@ test("sends the documented request and distinguishes initial acceptance and idem
     assert.equal(init.redirect, "error");
     assert(init.signal instanceof AbortSignal);
     assert.deepEqual(init.headers, { Authorization: "Bearer test-api-key",
-      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123" });
+      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123",
+      "X-Hookstride-Accept-Held-Events": "1" });
     assert.deepEqual(JSON.parse(init.body), { endpoint: "destination-id",
       event_type: "payment.completed", payload: { amount: 250 } });
     return Response.json({ id: "event", status: "PENDING" }, { status: count++ ? 200 : 201 });
   } });
   assert.deepEqual(await client.sendEvent(request), { event: { id: "event", status: "PENDING" }, created: true });
   assert.deepEqual(await client.sendEvent(request), { event: { id: "event", status: "PENDING" }, created: false });
+});
+
+test("negotiates 202 held receipts and preserves idempotency and rejection", async () => {
+  const input = { endpoint: "fixture", eventType: "test", payload: {}, idempotencyKey: "one" };
+  const held = { id: "receipt", status: "held_for_credits", credit_hold_expires_at: "2026-12-22T00:00:00Z" };
+  for (const code of [202, 200, 429]) {
+    const client = new Hookstride({ apiKey: "fixture", fetch: async (_, req) => {
+      assert.equal(req.headers["X-Hookstride-Accept-Held-Events"], "1");
+      assert.equal(req.headers["Idempotency-Key"], "one");
+      return Response.json(held, { status: code });
+    } });
+    if (code === 429) await assert.rejects(client.sendEvent(input), e => e.status === 429);
+    else assert.deepEqual(await client.sendEvent(input), { event: held, created: code === 202 });
+  }
+  for (const body of [{ id: "receipt", status: "pending" }, { id: "receipt", status: "held_for_credits" }]) {
+    const invalid = new Hookstride({ apiKey: "fixture", fetch: async () => Response.json(body, { status: 202 }) });
+    await assert.rejects(invalid.sendEvent(input), TypeError);
+  }
 });
 
 test("reports conflict without leaking response text and rejects invalid input before sending", async () => {

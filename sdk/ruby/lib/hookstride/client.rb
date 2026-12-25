@@ -66,11 +66,12 @@ module Hookstride
       headers = {
         "Authorization" => "Bearer #{@api_key}",
         "Content-Type" => "application/json",
-        "Idempotency-Key" => idempotency_key
+        "Idempotency-Key" => idempotency_key,
+        "X-Hookstride-Accept-Held-Events" => "1"
       }
       status, response = @transport.call(@endpoint.dup, headers, body)
       raise ResponseError, "Hookstride returned an invalid HTTP status." unless status.is_a?(Integer)
-      raise HttpError, status unless [200, 201].include?(status)
+      raise HttpError, status unless [200, 201, 202].include?(status)
 
       unless response.is_a?(String) && response.bytesize <= MAX_RESPONSE_BYTES
         raise ResponseError, "Hookstride event response is missing or too large."
@@ -84,7 +85,13 @@ module Hookstride
         raise ResponseError, "Hookstride returned an invalid event response."
       end
 
-      { event: event, created: status == 201 }
+      held = %w[held_for_credits expired_for_credits].include?(event["status"])
+      if (status == 202 && event["status"] != "held_for_credits") ||
+         (held && (!event["credit_hold_expires_at"].is_a?(String) || event["credit_hold_expires_at"].empty?))
+        raise ResponseError, "Hookstride returned an invalid credit-hold response."
+      end
+
+      { event: event, created: status == 201 || status == 202 }
     rescue JSON::ParserError
       raise ResponseError, "Hookstride returned an invalid event response.", cause: nil
     end
@@ -115,7 +122,7 @@ module Hookstride
           connection.request(request) do |response|
             status = response.code.to_i
             # Raising within the callback prevents Net::HTTP from reading the error body.
-            raise HttpError, status unless [200, 201].include?(status)
+            raise HttpError, status unless [200, 201, 202].include?(status)
 
             response.read_body do |chunk|
               if data.bytesize + chunk.bytesize > MAX_RESPONSE_BYTES

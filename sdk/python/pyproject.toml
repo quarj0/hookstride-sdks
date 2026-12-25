@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hookstride-sdk"
-version = "0.1.0"
+name = "hookstride"
+version = "0.2.0rc1"
 description = "Send events to Hookstride and verify signed deliveries from Python."
 readme = "README.md"
 license = "MIT"
@@ -17,3 +17,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 hookstride = ["py.typed"]
+
+[project.urls]
+Homepage = "https://hookstride.com"
+Repository = "https://github.com/quarj0/hookstride-sdks"
+Issues = "https://github.com/quarj0/hookstride-sdks/issues"

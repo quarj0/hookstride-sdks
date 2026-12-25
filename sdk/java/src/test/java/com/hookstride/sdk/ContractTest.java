@@ -45,6 +45,7 @@ class ContractTest {
             assertEquals("Bearer test-key", request.headers().firstValue("Authorization").orElseThrow());
             assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
             assertEquals("order-123", request.headers().firstValue("Idempotency-Key").orElseThrow());
+            assertEquals("1", request.headers().firstValue("X-Hookstride-Accept-Held-Events").orElseThrow());
             assertEquals(HookstrideClient.JSON.readTree(
                     "{\"endpoint\":\"dest\",\"event_type\":\"order.paid\",\"payload\":{\"amount\":250}}"),
                     HookstrideClient.JSON.readTree(requestBody(request)));
@@ -56,6 +57,24 @@ class ContractTest {
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
         assertEquals(new HookstrideClient.Submission("event", "PENDING", false),
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
+    }
+
+    @Test
+    void validatesNegotiatedCreditHoldAcceptance() throws Exception {
+        var times = new AtomicInteger();
+        var sender = new HookstrideClient("test-key", ORIGIN, request -> {
+            assertEquals("1", request.headers().firstValue("X-Hookstride-Accept-Held-Events").orElseThrow());
+            return new HookstrideClient.Response(times.getAndIncrement() == 0 ? 202 : 200,
+                    bytes("{\"id\":\"event\",\"status\":\"held_for_credits\",\"credit_hold_expires_at\":\"2026-12-22T00:00:00Z\"}"));
+        });
+        var payload = HookstrideClient.JSON.createObjectNode();
+        assertEquals(new HookstrideClient.Submission("event", "held_for_credits", true, "2026-12-22T00:00:00Z"),
+                sender.sendEvent("dest", "order.paid", payload, "order-123"));
+        assertEquals(new HookstrideClient.Submission("event", "held_for_credits", false, "2026-12-22T00:00:00Z"),
+                sender.sendEvent("dest", "order.paid", payload, "order-123"));
+        var malformed = new HookstrideClient("test-key", ORIGIN,
+                request -> new HookstrideClient.Response(202, bytes("{\"id\":\"event\",\"status\":\"pending\"}")));
+        assertThrows(IOException.class, () -> malformed.sendEvent("dest", "order.paid", payload, "one"));
     }
 
     @Test

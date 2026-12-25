@@ -1,6 +1,6 @@
 {
-  "name": "@hookstride/node",
-  "version": "0.1.0",
+  "name": "hookstride",
+  "version": "0.2.0-rc.1",
   "private": true,
   "license": "MIT",
   "description": "Send events to Hookstride and verify signed deliveries from Node.js.",
@@ -22,5 +22,18 @@
   },
   "scripts": {
     "test": "node --test"
+  },
+  "homepage": "https://hookstride.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quarj0/hookstride-sdks.git",
+    "directory": "sdk/node"
+  },
+  "bugs": {
+    "url": "https://github.com/quarj0/hookstride-sdks/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

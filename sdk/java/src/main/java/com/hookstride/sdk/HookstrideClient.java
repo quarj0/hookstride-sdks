@@ -79,18 +79,27 @@ public final class HookstrideClient {
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", idempotencyKey)
+                .header("X-Hookstride-Accept-Held-Events", "1")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(message)))
                 .build();
         Response response = exchange.send(request);
-        if (response.status != 200 && response.status != 201) {
+        if (response.status != 200 && response.status != 201 && response.status != 202) {
             throw new HookstrideException(response.status);
         }
         try {
             JsonNode event = JSON.readTree(response.body);
             if (event != null && event.isObject() && nonemptyText(event.get("id")) &&
                     nonemptyText(event.get("status"))) {
-                return new Submission(event.get("id").textValue(), event.get("status").textValue(),
-                        response.status == 201);
+                String status = event.get("status").textValue();
+                boolean held = status.equals("held_for_credits") || status.equals("expired_for_credits");
+                String deadline = nonemptyText(event.get("credit_hold_expires_at"))
+                        ? event.get("credit_hold_expires_at").textValue() : null;
+                if ((response.status == 202 && !status.equals("held_for_credits")) ||
+                        (held && deadline == null)) {
+                    throw new IOException("Hookstride returned an invalid credit-hold response.");
+                }
+                return new Submission(event.get("id").textValue(), status,
+                        response.status == 201 || response.status == 202, deadline);
             }
         } catch (IOException ignored) {
             // Omit the raw response and parser error from the public error.
@@ -119,7 +128,7 @@ public final class HookstrideClient {
                 .followRedirects(HttpClient.Redirect.NEVER).build();
         return request -> {
             var pending = client.sendAsync(request, info ->
-                    info.statusCode() == 200 || info.statusCode() == 201
+                    info.statusCode() == 200 || info.statusCode() == 201 || info.statusCode() == 202
                             ? new BoundedBody()
                             : HttpResponse.BodySubscribers.replacing(new byte[0]));
             try {
@@ -181,5 +190,10 @@ public final class HookstrideClient {
     record Response(int status, byte[] body) {}
 
     /** A successful API submission, not a destination delivery receipt. */
-    public record Submission(String eventId, String status, boolean created) {}
+    public record Submission(String eventId, String status, boolean created, String creditHoldExpiresAt) {
+        // Preserve the existing source-level constructor for ordinary responses.
+        public Submission(String eventId, String status, boolean created) {
+            this(eventId, status, created, null);
+        }
+    }
 }

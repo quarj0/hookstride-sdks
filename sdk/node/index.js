@@ -54,11 +54,12 @@ export class Hookstride {
         Authorization: "Bearer " + this.#key,
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
+        "X-Hookstride-Accept-Held-Events": "1",
       },
       body,
       signal: signal ?? AbortSignal.timeout(15_000),
     });
-    if (response.status !== 200 && response.status !== 201) {
+    if (response.status !== 200 && response.status !== 201 && response.status !== 202) {
       await response.body?.cancel().catch(() => {});
       throw new HookstrideError(response.status);
     }
@@ -66,7 +67,12 @@ export class Hookstride {
     if (!event || typeof event.id !== "string" || typeof event.status !== "string") {
       throw new TypeError("Hookstride returned an invalid event response.");
     }
-    return { event, created: response.status === 201 };
+    const held = ["held_for_credits", "expired_for_credits"].includes(event.status);
+    if ((response.status === 202 && event.status !== "held_for_credits") ||
+        (held && (typeof event.credit_hold_expires_at !== "string" || !event.credit_hold_expires_at))) {
+      throw new TypeError("Hookstride returned an invalid credit-hold response.");
+    }
+    return { event, created: response.status === 201 || response.status === 202 };
   }
 }
 

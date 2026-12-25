@@ -30,7 +30,7 @@ function raises(string $exception, Closure $operation): Throwable
 $sent = 0;
 $client = new Client('fixture-key', transport: static function (string $url, array $headers, string $body) use (&$sent): array {
     equal($url, 'https://api.hookstride.com/api/v2/events/', 'API path');
-    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42'], 'authentication and idempotency');
+    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42', 'X-Hookstride-Accept-Held-Events: 1'], 'authentication and idempotency');
     equal(json_decode($body, true, flags: JSON_THROW_ON_ERROR), [
         'endpoint' => 'destination-42', 'event_type' => 'order.completed', 'payload' => ['amount' => 250],
     ], 'event request');
@@ -49,6 +49,14 @@ foreach (['http://localhost', 'https://user@example.com', 'https://example.com/p
 }
 equal($sent, 2, 'invalid inputs do not send');
 
+$held = ['id' => 'event-42', 'status' => 'held_for_credits', 'credit_hold_expires_at' => '2026-12-22T00:00:00Z'];
+foreach ([202, 200] as $code) {
+    $holdClient = new Client('fixture-key', transport: static fn () => [$code, json_encode($held)]);
+    equal($holdClient->sendEvent('destination-42', 'order.completed', [], 'one'),
+        ['event' => $held, 'created' => $code === 202], 'negotiated credit hold');
+}
+$invalidHold = new Client('fixture-key', transport: static fn () => [202, '{"id":"event","status":"pending"}']);
+raises(RuntimeException::class, static fn () => $invalidHold->sendEvent('destination-42', 'order.completed', [], 'one'));
 $invalid = new Client('fixture-key', transport: static fn () => [409, 'sensitive detail']);
 $err = raises(HookstrideException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
 equal($err->status, 409, 'conflict status');
@@ -77,6 +85,8 @@ equal(Verifier::verifyDelivery($mapped, $timestamp, $mappedSignature, 'test-secr
 if (isset($argv[1])) {
     $live = new Client('fixture-key', $argv[1]);
     equal($live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'local TLS request');
+    equal($live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'hold'),
+        ['event' => $held, 'created' => true], 'local TLS held receipt');
     $err = raises(HookstrideException::class, static fn () => $live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'redirect'));
     equal($err->status, 307, 'do not forward credentials through redirects');
 }

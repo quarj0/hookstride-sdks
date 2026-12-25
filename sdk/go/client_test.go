@@ -23,6 +23,7 @@ func TestSendEvent(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/events/" ||
 			r.Header.Get("Authorization") != "Bearer test-key" ||
 			r.Header.Get("Idempotency-Key") != "order-123-paid" ||
+			r.Header.Get("X-Hookstride-Accept-Held-Events") != "1" ||
 			r.Header.Get("Content-Type") != "application/json" {
 			t.Error("unexpected request")
 		}
@@ -60,6 +61,40 @@ func TestSendEvent(t *testing.T) {
 	}
 }
 
+func TestNegotiatedCreditHold(t *testing.T) {
+	const receipt = `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`
+	for _, tc := range []struct {
+		status         int
+		body           string
+		valid, created bool
+	}{
+		{202, receipt, true, true}, {200, receipt, true, false}, {429, receipt, false, false},
+		{202, `{"id":"event","status":"pending"}`, false, false},
+		{202, `{"id":"event","status":"held_for_credits"}`, false, false},
+	} {
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Hookstride-Accept-Held-Events") != "1" {
+				t.Error("missing protocol negotiation")
+			}
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		c, err := hookstride.New(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := c.SendEvent(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "hold.fixture", IdempotencyKey: "one"})
+		s.Close()
+		if tc.valid {
+			if err != nil || result.Created != tc.created || result.Event.Status != "held_for_credits" || result.Event.CreditHoldExpiresAt != "2026-12-22T00:00:00Z" {
+				t.Fatalf("invalid held result %+v %v", result, err)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted invalid status %d", tc.status)
+		}
+	}
+}
+
 func TestSendEventDoesNotFollowRedirectsOrEchoResponseBody(t *testing.T) {
 	var calls atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +124,7 @@ func TestSendEventDoesNotFollowRedirectsOrEchoResponseBody(t *testing.T) {
 func TestVerifyDelivery(t *testing.T) {
 	const signature = "v1=eccca03c19670a02b243902d25c6fc84f43048d33aa7586ce4ea5d68ab84d864"
 	fixture := hookstride.Verification{
-		Body: []byte(`{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}`),
+		Body:      []byte(`{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}`),
 		Timestamp: "1796515200", Signature: signature, SigningSecret: "test-secret",
 		Now: time.Unix(1796515200, 0), WebhookID: "test-event",
 	}

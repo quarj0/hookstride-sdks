@@ -38,8 +38,33 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(headers, {
             "Authorization": "Bearer test-api-key", "Content-Type": "application/json",
             "Idempotency-Key": "payment-order-123",
+            "X-Hookstride-Accept-Held-Events": "1",
         })
         self.assertEqual(conn.close.call_count, 2)
+
+    @patch("hookstride.HTTPSConnection")
+    def test_negotiated_hold_receipt_and_retry(self, build_connection):
+        client = Hookstride("fixture")
+        response = build_connection.return_value.getresponse.return_value
+        response.read.return_value = (b'{"id":"one","status":"held_for_credits",'
+                                      b'"credit_hold_expires_at":"2026-12-22T00:00:00Z"}')
+        for code, created in ((202, True), (200, False)):
+            response.status = code
+            result = client.send_event(**REQUEST)
+            self.assertEqual(result.created, created)
+            self.assertEqual(result.event["status"], "held_for_credits")
+            self.assertEqual(result.event["credit_hold_expires_at"], "2026-12-22T00:00:00Z")
+        response.status = 202
+        response.read.return_value = b'{"id":"one","status":"pending"}'
+        with self.assertRaises(ValueError):
+            client.send_event(**REQUEST)
+        response.read.return_value = b'{"id":"one","status":"held_for_credits"}'
+        with self.assertRaises(ValueError):
+            client.send_event(**REQUEST)
+        response.status = 429
+        with self.assertRaises(HookstrideError) as error:
+            client.send_event(**REQUEST)
+        self.assertEqual(error.exception.status, 429)
 
     @patch("hookstride.HTTPSConnection")
     def test_rejects_redirect_and_conflict_without_reading_body(self, build_connection):
