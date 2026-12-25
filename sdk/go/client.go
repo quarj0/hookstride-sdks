@@ -75,8 +75,9 @@ type EventInput struct {
 
 // Event summarizes acceptance, not downstream delivery.
 type Event struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID                  string `json:"id"`
+	Status              string `json:"status"`
+	CreditHoldExpiresAt string `json:"credit_hold_expires_at,omitempty"`
 }
 
 // SendResult indicates whether Hookstride created or matched an existing event.
@@ -117,6 +118,7 @@ func (c *Client) SendEvent(ctx context.Context, input EventInput) (SendResult, e
 	request.Header.Set("Authorization", "Bearer "+c.apiKey)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Idempotency-Key", input.IdempotencyKey)
+	request.Header.Set("X-Hookstride-Accept-Held-Events", "1")
 	response, err := c.http.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -126,7 +128,7 @@ func (c *Client) SendEvent(ctx context.Context, input EventInput) (SendResult, e
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated && response.StatusCode != http.StatusAccepted {
 		return SendResult{}, &APIError{StatusCode: response.StatusCode}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
@@ -135,7 +137,11 @@ func (c *Client) SendEvent(ctx context.Context, input EventInput) (SendResult, e
 		event.ID == "" || event.Status == "" {
 		return SendResult{}, errors.New("hookstride: invalid event response")
 	}
-	return SendResult{Event: event, Created: response.StatusCode == http.StatusCreated}, nil
+	if (response.StatusCode == http.StatusAccepted && event.Status != "held_for_credits") ||
+		((event.Status == "held_for_credits" || event.Status == "expired_for_credits") && event.CreditHoldExpiresAt == "") {
+		return SendResult{}, errors.New("hookstride: invalid credit-hold response")
+	}
+	return SendResult{Event: event, Created: response.StatusCode == http.StatusCreated || response.StatusCode == http.StatusAccepted}, nil
 }
 
 func ascii(s string, min, max int, floor byte) bool {

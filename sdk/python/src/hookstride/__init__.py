@@ -85,15 +85,22 @@ class Hookstride:
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
                 "Idempotency-Key": idempotency_key,
+                "X-Hookstride-Accept-Held-Events": "1",
             })
             response = connection.getresponse()
-            if response.status not in (200, 201):
+            if response.status not in (200, 201, 202):
                 raise HookstrideError(response.status)
             event = json.loads(response.read())
             if (not isinstance(event, dict) or not isinstance(event.get("id"), str)
                     or not isinstance(event.get("status"), str)):
                 raise ValueError("Hookstride returned an invalid event response.")
-            return SendResult(event=event, created=response.status == 201)
+            hold_status = event["status"] in ("held_for_credits", "expired_for_credits")
+            if (response.status == 202 and event["status"] != "held_for_credits") or (
+                hold_status and (not isinstance(event.get("credit_hold_expires_at"), str)
+                                 or not event["credit_hold_expires_at"])
+            ):
+                raise ValueError("Hookstride returned an invalid credit-hold response.")
+            return SendResult(event=event, created=response.status in (201, 202))
         finally:
             connection.close()
 

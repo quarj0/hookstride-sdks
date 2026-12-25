@@ -3,9 +3,9 @@ name: SDK validation (no publication)
 
 on:
   push:
-    branches: [fix/v2-sdk-transport-migration]
+    branches: [fix/v2-sdk-transport-migration, release/sdk-registry-readiness]
   pull_request:
-    branches: [main]
+    branches: [main, fix/v2-sdk-transport-migration]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath
-          classpath="target/hookstride-java-0.1.0-SNAPSHOT.jar:$(cat target/runtime-classpath)"
+          classpath="target/hookstride-java-0.2.0-rc.1.jar:$(cat target/runtime-classpath)"
           javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/ConsumerSmoke.java
           java -cp "$classpath:target" ConsumerSmoke
 
@@ -135,15 +135,26 @@ jobs:
           cd "$tmp"
           printf '{"private":true,"type":"module"}\n' > package.json
           npm install --offline --ignore-scripts --no-audit --no-fund --no-package-lock "./$archive"
-          test -f node_modules/@hookstride/node/index.d.ts
-          test ! -f node_modules/@hookstride/node/index.test.js
+          test -f node_modules/hookstride/index.d.ts
+          test ! -f node_modules/hookstride/index.test.js
           node --input-type=module -e '
             import assert from "node:assert/strict";
-            import { Hookstride, HookstrideError, verifyDelivery, verifySignature } from "@hookstride/node";
+            import { Hookstride, HookstrideError, verifyDelivery, verifySignature } from "hookstride";
             for (const item of [Hookstride, HookstrideError, verifyDelivery, verifySignature]) {
               assert.equal(typeof item, "function");
             }
           '
+          # Compile a separate consumer against the extracted, installed declarations.
+          cat > consumer.ts <<'TS'
+          import { Hookstride, type AcceptedEvent, type EventRequest, verifyDelivery } from "hookstride";
+          const client = new Hookstride({ apiKey: "fixture-key" });
+          const input: EventRequest = { endpoint: "fixture", eventType: "test", payload: { value: 1 }, idempotencyKey: "fixture" };
+          async function send(): Promise<AcceptedEvent> { return (await client.sendEvent(input)).event; }
+          const verify: typeof verifyDelivery = verifyDelivery;
+          void send;
+          void verify;
+          TS
+          npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext consumer.ts
 
   php:
     if: github.repository == 'quarj0/hookstride-sdks'

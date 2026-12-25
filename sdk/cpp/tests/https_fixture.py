@@ -20,16 +20,24 @@ def main() -> None:
             key = self.headers.get("Idempotency-Key")
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             records.append((self.path, self.headers.get("Authorization"), key,
-                            self.headers.get("Content-Type"), body))
-            if key == "conflict":
+                            self.headers.get("Content-Type"),
+                            self.headers.get("X-Hookstride-Accept-Held-Events"), body))
+            if key == "hold":
+                code = 202 if sum(record[2] == "hold" for record in records) == 1 else 200
+            elif key == "conflict":
                 code = 409
             elif key == "redirect":
                 code = 302
             else:
                 code = 201 if len(records) == 1 else 200
-            response = (
-                b'{"id":"event","status":"PENDING"}' if code in (200, 201) else b"private response"
-            )
+            if key == "hold":
+                response = (b'{"id":"held-event","status":"held_for_credits",'
+                            b'"credit_hold_expires_at":"2026-12-22T00:00:00Z"}')
+            else:
+                response = (
+                    b'{"id":"event","status":"PENDING"}'
+                    if code in (200, 201) else b"private response"
+                )
             self.send_response(code)
             if code == 302:
                 self.send_header("Location", "/must-not-follow")
@@ -57,6 +65,7 @@ def main() -> None:
             check=True, capture_output=True,
         )
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(cert, key)
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -75,8 +84,10 @@ def main() -> None:
         "payload": {"amount": 250},
     }
     assert records == [
-        ("/api/v2/events/", "Bearer test-api-key", idempotency, "application/json", expected)
-        for idempotency in ("payment-order-123", "payment-order-123", "conflict", "redirect")
+        ("/api/v2/events/", "Bearer test-api-key", idempotency, "application/json", "1", expected)
+        for idempotency in (
+            "payment-order-123", "payment-order-123", "hold", "hold", "conflict", "redirect",
+        )
     ], "HTTPS fixture received an unexpected request"
 
 

@@ -62,6 +62,13 @@ int main(int argc, char* argv[]) {
     const auto repeated = sdk.send_event(request);
     require(!repeated.created && repeated.id == accepted.id, "HTTP 200 idempotent response");
 
+    request.idempotency_key = "hold";
+    const auto held = sdk.send_event(request);
+    require(held.created && held.id == "held-event" && held.status == "held_for_credits" &&
+            held.credit_hold_expires_at == "2026-12-22T00:00:00Z", "HTTP 202 negotiated hold");
+    const auto held_repeat = sdk.send_event(request);
+    require(!held_repeat.created && held_repeat.id == held.id, "HTTP 200 held receipt repeat");
+
     for (const auto& [key, expected_status] : {std::pair{"conflict", 409}, {"redirect", 302}}) {
         request.idempotency_key = key;
         try {

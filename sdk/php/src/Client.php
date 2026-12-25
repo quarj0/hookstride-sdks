@@ -79,10 +79,10 @@ final class Client
         [$status, $response] = ($this->transport)(
             $this->eventsUrl,
             ['Authorization: Bearer ' . $this->apiKey, 'Content-Type: application/json',
-                'Idempotency-Key: ' . $idempotencyKey],
+                'Idempotency-Key: ' . $idempotencyKey, 'X-Hookstride-Accept-Held-Events: 1'],
             $body,
         );
-        if ($status !== 200 && $status !== 201) {
+        if ($status !== 200 && $status !== 201 && $status !== 202) {
             throw new HookstrideException($status);
         }
         if (strlen($response) > self::MAX_RESPONSE_BYTES) {
@@ -97,7 +97,13 @@ final class Client
             || !is_string($event->status ?? null) || $event->status === '') {
             throw new RuntimeException('Hookstride returned an invalid event response.');
         }
-        return ['event' => get_object_vars($event), 'created' => $status === 201];
+        $held = in_array($event->status, ['held_for_credits', 'expired_for_credits'], true);
+        if (($status === 202 && $event->status !== 'held_for_credits')
+            || ($held && (!is_string($event->credit_hold_expires_at ?? null)
+                || $event->credit_hold_expires_at === ''))) {
+            throw new RuntimeException('Hookstride returned an invalid credit-hold response.');
+        }
+        return ['event' => get_object_vars($event), 'created' => $status === 201 || $status === 202];
     }
 
     /** @param list<string> $headers @return array{int,string} */

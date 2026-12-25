@@ -1,20 +1,10 @@
 # Hookstride SDK for Go
 
-Submit events and verify signed Hookstride deliveries from a Go service. The SDK uses the Go standard library and requires Go 1.23 or later.
-
-## Install
-
-From your application module, run:
-
-```sh
-go get github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
-```
-
-To test local changes to an SDK checkout, add a temporary replacement in your application module:
+Submit events and verify signed Hookstride deliveries from a Go service. The SDK uses the Go standard library and requires Go 1.23 or later. The v0.2.0 candidate is not published; the existing v0.1.0 uses the legacy API. To use an app checkout locally, run this in your application module:
 
 ```sh
 go mod edit -replace github.com/quarj0/hookstride-sdks/sdk/go=/path/to/checkout/sdk/go
-go mod edit -require github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
+go mod edit -require github.com/quarj0/hookstride-sdks/sdk/go@v0.0.0
 ```
 
 ## Send an event
@@ -74,3 +64,13 @@ if !ok {
 `VerifyDelivery` validates the HMAC, checks timestamp freshness (five minutes by default), and matches the header ID to the signed envelope. For raw or mapped JSON, use `VerifySignature` instead. It authenticates the body, not the event headers. If you need a verified event ID with mapped JSON, include `event.id` in the signed body and deduplicate using that field.
 
 Run `go test ./...` from this directory. The tests use a local TLS server and fixed signature vectors, with no production requests.
+
+### Credit exhaustion receipts
+
+The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+is accepted but not queued: its status is `held_for_credits` and it includes the
+immutable `credit_hold_expires_at` deadline. Replenish existing credits before
+expiry; ordinary retries of the same ID are not newly charged. A repeated
+idempotency key returns the original receipt. HTTP 429 remains retryable
+non-acceptance; never generate a different key merely because the request was
+uncertain. `created` is true for new 201/202 receipts, not proof of delivery.

@@ -158,6 +158,7 @@ event_acceptance client::send_event(const event_request& request) const {
     append(headers, "Authorization: Bearer " + key_);
     append(headers, "Content-Type: application/json");
     append(headers, "Idempotency-Key: " + request.idempotency_key);
+    append(headers, "X-Hookstride-Accept-Held-Events: 1");
     owned<CURL, curl_easy_cleanup> curl(curl_easy_init());
     if (!curl) throw std::runtime_error("Could not initialize Hookstride HTTPS request.");
     set(curl.get(), CURLOPT_URL, event_url_.c_str());
@@ -180,14 +181,21 @@ event_acceptance client::send_event(const event_request& request) const {
     long http_status = 0;
     if (curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_status) != CURLE_OK)
         throw std::runtime_error("Could not read the Hookstride HTTP status.");
-    if (http_status != 200 && http_status != 201) throw request_error(http_status);
+    if (http_status != 200 && http_status != 201 && http_status != 202) throw request_error(http_status);
 
     auto event = nlohmann::json::parse(response, nullptr, false);
     if (!event.is_object() || !event.contains("id") || !event["id"].is_string() ||
         !event.contains("status") || !event["status"].is_string() ||
         event["id"].get_ref<const std::string&>().empty())
         throw std::runtime_error("Hookstride returned an invalid event response.");
-    return {event["id"].get<std::string>(), event["status"].get<std::string>(), http_status == 201};
+    const auto status = event["status"].get<std::string>();
+    const auto held = status == "held_for_credits" || status == "expired_for_credits";
+    std::string deadline;
+    if (event.contains("credit_hold_expires_at") && event["credit_hold_expires_at"].is_string())
+        deadline = event["credit_hold_expires_at"].get<std::string>();
+    if ((http_status == 202 && status != "held_for_credits") || (held && deadline.empty()))
+        throw std::runtime_error("Hookstride returned an invalid credit-hold response.");
+    return {event["id"].get<std::string>(), status, http_status == 201 || http_status == 202, deadline};
 }
 
 std::int64_t unix_time_seconds() noexcept {

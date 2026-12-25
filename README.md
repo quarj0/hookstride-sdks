@@ -17,11 +17,13 @@ Send application events to [Hookstride](https://hookstride.com/) and verify sign
 
 Each directory documents its runtime requirements, local setup, and protocol examples. This source repository does not imply that every SDK is available from a package registry. See the [Hookstride documentation](https://hookstride.com/docs#language-sdks) for current installation options. The [Hookstride CLI](https://pypi.org/project/hookstride-cli/) is a separate tool.
 
-## Install the Go SDK
+## Existing legacy Go SDK
 
 ```sh
 go get github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
 ```
+
+The tagged v0.1.0 targets the legacy API; the upcoming v2 candidate is not a registry release. See [release readiness](RELEASE_READINESS.md) for proposed package names and publication gates.
 
 ## Send and receive events
 

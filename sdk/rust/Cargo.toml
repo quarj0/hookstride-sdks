@@ -1,11 +1,13 @@
 [package]
 name = "hookstride"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 edition = "2021"
 publish = false
 description = "Submit Hookstride events and verify signed webhook deliveries"
 readme = "README.md"
 license = "MIT"
+repository = "https://github.com/quarj0/hookstride-sdks"
+homepage = "https://hookstride.com"
 include = ["src/**", "tests/**", "README.md", "LICENSE"]
 
 [dependencies]

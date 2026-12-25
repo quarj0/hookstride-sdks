@@ -57,7 +57,7 @@ int main() {
 }
 ```
 
-HTTP 201 means a new event was accepted (`created == true`); HTTP 200 means the idempotent response was returned. Neither guarantees delivery. Open **Delivery Logs** for the returned event ID to check the receiver's response. The client does not follow redirects or silently retry requests. The default timeout is 15 seconds.
+HTTP 201 means a new event was funded, HTTP 202 means a new event was durably held (`created == true`), and HTTP 200 means the idempotent response was returned. Neither guarantees delivery. Open **Delivery Logs** for the returned event ID to check the receiver's response. The client does not follow redirects or silently retry requests. The default timeout is 15 seconds.
 
 ## Verify a delivery
 
@@ -69,3 +69,13 @@ const bool authentic = hookstride::verify_signature(raw_body, headers, signing_s
 ```
 
 Verification uses HMAC-SHA256 over `timestamp + "." + raw_body` and accepts at most five minutes of clock difference by default. Do not re-serialize the body before checking it. For the default envelope, use `verify_envelope(raw_body, headers, signing_secret, webhook_id_header)` to also match `X-Webhook-Id` against the authenticated body. For raw or mapped payloads, use `verify_signature` and deduplicate by an authenticated ID you included in the body. Signature verification does not by itself prevent replay.
+
+### Credit exhaustion receipts
+
+The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+is accepted but not queued: its status is `held_for_credits` and it includes the
+immutable `credit_hold_expires_at` deadline. Replenish existing credits before
+expiry; ordinary retries of the same ID are not newly charged. A repeated
+idempotency key returns the original receipt. HTTP 429 remains retryable
+non-acceptance; never generate a different key merely because the request was
+uncertain. `created` is true for new 201/202 receipts, not proof of delivery.

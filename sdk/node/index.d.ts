@@ -10,6 +10,7 @@ export interface EventRequest {
 export interface AcceptedEvent {
   id: string;
   status: string;
+  credit_hold_expires_at?: string | null;
   [key: string]: unknown;
 }
 export class HookstrideError extends Error {

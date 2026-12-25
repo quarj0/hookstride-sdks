@@ -62,12 +62,14 @@ pub struct SendEvent<'a> {
 pub struct AcceptedEvent {
     pub id: String,
     pub status: String,
+    #[serde(default)]
+    pub credit_hold_expires_at: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct EventSubmission {
     pub event: AcceptedEvent,
-    /// True for a new 201 response, false for a 200 idempotent replay.
+    /// True for a new durable 201 or 202 acceptance, false for a 200 idempotent replay.
     pub created: bool,
 }
 
@@ -125,6 +127,7 @@ impl Hookstride {
             .header(AUTHORIZATION, self.authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .header("Idempotency-Key", input.idempotency_key)
+            .header("X-Hookstride-Accept-Held-Events", "1")
             .body(body)
             .build()
             .map_err(|_| ClientError::InvalidEvent)
@@ -134,7 +137,8 @@ impl Hookstride {
     pub async fn send_event(&self, input: SendEvent<'_>) -> Result<EventSubmission, ClientError> {
         let request = self.request(input)?;
         let mut response = self.http.execute(request).await.map_err(|_| ClientError::Transport)?;
-        let created = accepted(response.status())?;
+        let status = response.status();
+        accepted(status)?;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Transport)? {
             if chunk.len() > RESPONSE_LIMIT - body.len() {
@@ -142,21 +146,26 @@ impl Hookstride {
             }
             body.extend_from_slice(&chunk);
         }
-        decode_event(created, &body)
+        decode_event(status, &body)
     }
 }
 
 fn accepted(status: StatusCode) -> Result<bool, ClientError> {
     match status {
         StatusCode::OK => Ok(false),
-        StatusCode::CREATED => Ok(true),
+        StatusCode::CREATED | StatusCode::ACCEPTED => Ok(true),
         status => Err(ClientError::Http(status.as_u16())),
     }
 }
 
-fn decode_event(created: bool, body: &[u8]) -> Result<EventSubmission, ClientError> {
+fn decode_event(status: StatusCode, body: &[u8]) -> Result<EventSubmission, ClientError> {
+    let created = accepted(status)?;
     let event: AcceptedEvent = serde_json::from_slice(body).map_err(|_| ClientError::InvalidResponse)?;
-    if event.id.is_empty() || event.status.is_empty() {
+    if event.id.is_empty() || event.status.is_empty()
+        || (status == StatusCode::ACCEPTED && event.status != "held_for_credits")
+        || (matches!(event.status.as_str(), "held_for_credits" | "expired_for_credits")
+            && event.credit_hold_expires_at.as_deref().is_none_or(str::is_empty))
+    {
         return Err(ClientError::InvalidResponse);
     }
     Ok(EventSubmission { event, created })
@@ -248,6 +257,7 @@ mod tests {
         assert_eq!(request.headers()[AUTHORIZATION], "Bearer test-key");
         assert!(request.headers()[AUTHORIZATION].is_sensitive());
         assert_eq!(request.headers()["Idempotency-Key"], "order-123");
+        assert_eq!(request.headers()["X-Hookstride-Accept-Held-Events"], "1");
         assert_eq!(request.headers()[CONTENT_TYPE], "application/json");
         let body = request.body().and_then(|b| b.as_bytes()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({
@@ -269,10 +279,17 @@ mod tests {
             payload: &Value::Null, idempotency_key: " ",
         }), Err(ClientError::InvalidIdempotencyKey)));
         let accepted_body = br#"{"id":"one","status":"PENDING"}"#;
-        assert!(decode_event(accepted(StatusCode::CREATED).unwrap(), accepted_body).unwrap().created);
-        assert!(!decode_event(accepted(StatusCode::OK).unwrap(), accepted_body).unwrap().created);
+        assert!(decode_event(StatusCode::CREATED, accepted_body).unwrap().created);
+        assert!(!decode_event(StatusCode::OK, accepted_body).unwrap().created);
+        let held = br#"{"id":"one","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}"#;
+        let created = decode_event(StatusCode::ACCEPTED, held).unwrap();
+        assert!(created.created);
+        assert_eq!(created.event.credit_hold_expires_at.as_deref(), Some("2026-12-22T00:00:00Z"));
+        assert!(!decode_event(StatusCode::OK, held).unwrap().created);
+        assert_eq!(decode_event(StatusCode::ACCEPTED, accepted_body), Err(ClientError::InvalidResponse));
+        assert_eq!(accepted(StatusCode::TOO_MANY_REQUESTS), Err(ClientError::Http(429)));
         assert_eq!(accepted(StatusCode::CONFLICT), Err(ClientError::Http(409)));
         assert_eq!(accepted(StatusCode::TEMPORARY_REDIRECT), Err(ClientError::Http(307)));
-        assert_eq!(decode_event(false, br#"{"id":"","status":"PENDING"}"#), Err(ClientError::InvalidResponse));
+        assert_eq!(decode_event(StatusCode::OK, br#"{"id":"","status":"PENDING"}"#), Err(ClientError::InvalidResponse));
     }
 }

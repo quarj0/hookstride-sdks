@@ -8,7 +8,7 @@ From a checkout, run `mvn -f sdk/java/pom.xml install`, then add the locally ins
 <dependency>
   <groupId>com.hookstride</groupId>
   <artifactId>hookstride-java</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.2.0-rc.1</version>
 </dependency>
 ```
 
@@ -50,3 +50,13 @@ if (delivery.isEmpty()) {
 The default timestamp tolerance is five minutes in either direction. For raw or mapped payloads, use `verifySignature`, which authenticates the bytes and timestamp only. A mapped payload can include `event.id` in its signed body for deduplication; don't trust an unsigned ID or type header by itself.
 
 Run the tests with `mvn -f sdk/java/pom.xml verify`. The contract tests use fixed, synthetic request data and never send webhooks.
+
+### Credit exhaustion receipts
+
+The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+is accepted but not queued: its status is `held_for_credits` and it includes the
+immutable `credit_hold_expires_at` deadline. Replenish existing credits before
+expiry; ordinary retries of the same ID are not newly charged. A repeated
+idempotency key returns the original receipt. HTTP 429 remains retryable
+non-acceptance; never generate a different key merely because the request was
+uncertain. `created` is true for new 201/202 receipts, not proof of delivery.
