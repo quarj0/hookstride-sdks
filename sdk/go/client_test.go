@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	hookstride "github.com/quarj0/webhook-reliability-api/sdk/go"
+	hookstride "github.com/quarj0/hookstride-sdks/sdk/go"
 )
 
 func TestSendEvent(t *testing.T) {
