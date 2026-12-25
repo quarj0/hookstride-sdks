@@ -18,7 +18,7 @@ cmake --install build/hookstride-cpp --prefix "$PWD/build/hookstride-cpp-install
 Add the install prefix to your consumer's `CMAKE_PREFIX_PATH`, then use:
 
 ```cmake
-find_package(hookstride CONFIG REQUIRED)
+find_package(hookstride 0.2 CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE hookstride::hookstride)
 ```
 
