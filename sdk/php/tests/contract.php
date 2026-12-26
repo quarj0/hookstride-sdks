@@ -29,8 +29,8 @@ function raises(string $exception, Closure $operation): Throwable
 
 $sent = 0;
 $client = new Client('fixture-key', transport: static function (string $url, array $headers, string $body) use (&$sent): array {
-    equal($url, 'https://api.hookstride.com/api/v2/events/', 'API path');
-    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42', 'X-Hookstride-Accept-Held-Events: 1'], 'authentication and idempotency');
+    equal($url, 'https://api.hookstride.com/api/v1/events/', 'API path');
+    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42'], 'authentication and idempotency');
     equal(json_decode($body, true, flags: JSON_THROW_ON_ERROR), [
         'endpoint' => 'destination-42', 'event_type' => 'order.completed', 'payload' => ['amount' => 250],
     ], 'event request');
@@ -51,11 +51,11 @@ equal($sent, 2, 'invalid inputs do not send');
 
 $held = ['id' => 'event-42', 'status' => 'held_for_credits', 'credit_hold_expires_at' => '2026-12-22T00:00:00Z'];
 foreach ([202, 200] as $code) {
-    $holdClient = new Client('fixture-key', transport: static fn () => [$code, json_encode($held)]);
+    $holdClient = new Client('fixture-key', transport: static fn () => [$code, json_encode($held)], apiVersion: 'v2');
     equal($holdClient->sendEvent('destination-42', 'order.completed', [], 'one'),
         ['event' => $held, 'created' => $code === 202], 'negotiated credit hold');
 }
-$invalidHold = new Client('fixture-key', transport: static fn () => [202, '{"id":"event","status":"pending"}']);
+$invalidHold = new Client('fixture-key', transport: static fn () => [202, '{"id":"event","status":"pending"}'], apiVersion: 'v2');
 raises(RuntimeException::class, static fn () => $invalidHold->sendEvent('destination-42', 'order.completed', [], 'one'));
 $invalid = new Client('fixture-key', transport: static fn () => [409, 'sensitive detail']);
 $err = raises(HookstrideException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
@@ -63,6 +63,45 @@ equal($err->status, 409, 'conflict status');
 equal(str_contains($err->getMessage(), 'sensitive detail'), false, 'server detail omitted from errors');
 $invalid = new Client('fixture-key', transport: static fn () => [201, '{"id":3,"status":"PENDING"}']);
 raises(RuntimeException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
+
+foreach ([
+    ['https://API-DEV.HOOKSTRIDE.COM:443/', null, 'v2'],
+    ['https://api-dev.hookstride.com:444', null, 'v1'],
+    ['https://api-dev.hookstride.com', 'v1', 'v1'],
+    ['https://other.example', 'v2', 'v2'],
+    ['https://other.example', null, 'v1'],
+] as [$origin, $override, $version]) {
+    $calls = 0;
+    $sdk = new Client('fixture-key', $origin, static function ($url, $headers, $body) use ($version, &$calls): array {
+        ++$calls;
+        equal(str_ends_with($url, "/api/$version/events/"), true, 'selected API version');
+        equal(in_array('X-Hookstride-Accept-Held-Events: 1', $headers, true), $version === 'v2', 'version-specific hold header');
+        equal(in_array('Idempotency-Key: same-key', $headers, true), true, 'stable supplied key');
+        return [201, '{"id":"event","status":"PENDING"}'];
+    }, $override);
+    $limit = ($version === 'v2' ? 256 : 64) * 1024;
+    $sdk->sendEvent('destination', 'event', str_repeat('a', $limit - 2), 'same-key');
+    raises(InvalidArgumentException::class, static fn () => $sdk->sendEvent('destination', 'event', str_repeat('a', $limit - 1), 'same-key'));
+    equal($calls, 1, 'exact byte boundary');
+}
+raises(InvalidArgumentException::class, static fn () => new Client('fixture-key', apiVersion: ''));
+foreach ([
+    ['v1', 202, $held, HookstrideException::class],
+    ['v1', 200, $held, RuntimeException::class],
+    ['v2', 201, $held, RuntimeException::class],
+    ['v2', 202, array_replace($held, ['status' => 'expired_for_credits']), RuntimeException::class],
+    ['v2', 202, array_replace($held, ['credit_hold_expires_at' => '2026-02-30T00:00:00Z']), RuntimeException::class],
+    ['v2', 202, array_replace($held, ['credit_hold_expires_at' => '2026-12-22T00:00:00']), RuntimeException::class],
+    ['v2', 429, $held, HookstrideException::class],
+] as [$version, $code, $receipt, $type]) {
+    $calls = 0;
+    $sdk = new Client('fixture-key', transport: static function () use ($code, $receipt, &$calls): array {
+        ++$calls;
+        return [$code, json_encode($receipt)];
+    }, apiVersion: $version);
+    raises($type, static fn () => $sdk->sendEvent('destination', 'event', [], 'same-key'));
+    equal($calls, 1, 'reject response without retry');
+}
 
 $body = '{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}';
 $timestamp = '1796515200';
@@ -83,7 +122,7 @@ equal(Verifier::verifySignature($mapped, $timestamp, $mappedSignature, 'test-sec
 equal(Verifier::verifyDelivery($mapped, $timestamp, $mappedSignature, 'test-secret', 'test-event', 300, (int) $timestamp), null, 'mapped body is not an envelope');
 
 if (isset($argv[1])) {
-    $live = new Client('fixture-key', $argv[1]);
+    $live = new Client('fixture-key', $argv[1], apiVersion: 'v2');
     equal($live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'local TLS request');
     equal($live->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'hold'),
         ['event' => $held, 'created' => true], 'local TLS held receipt');

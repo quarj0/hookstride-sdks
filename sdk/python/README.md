@@ -30,6 +30,22 @@ print(result.event["id"])
 
 Use a destination from the same project as the API key. A returned event ID means Hookstride accepted the event, not that your destination received it. `result.created` is false when the same event was already accepted. If a submission times out, retry with the same idempotency key and unchanged data; conflicting reuse raises `HookstrideError` with HTTP status 409. The client is synchronous and does not retry automatically.
 
+## API version selection
+
+Production defaults to API v1, while the canonical development origin defaults
+to API v2. To select v2 explicitly, use the development key and origin:
+
+```python
+dev = Hookstride(os.environ["HOOKSTRIDE_DEV_API_KEY"],
+                  base_url="https://api-dev.hookstride.com", api_version="v2")
+```
+
+Other trusted HTTPS origins default to v1 unless `api_version` is explicitly
+set to `"v1"` or `"v2"`. The SDK limits serialized UTF-8 JSON payloads to
+64 KiB for v1 and 256 KiB for v2. After an uncertain request, reuse the same
+origin, API version, idempotency key and unchanged data. It never follows
+redirects, switches API versions or automatically resubmits.
+
 ## Verify a signed webhook
 
 Verify the original body bytes before decoding or re-serializing JSON. This FastAPI example authenticates the default Hookstride envelope. FastAPI is a dependency of the example, not of the SDK.
@@ -65,7 +81,8 @@ Read the [receiving guide](https://hookstride.com/docs#receive-webhooks) for hea
 
 ### Credit exhaustion receipts
 
-The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+Only API v2 advertises `X-Hookstride-Accept-Held-Events: 1`. API v1 accepts
+200/201 and does not negotiate held receipts. A new v2 HTTP 202 receipt
 is accepted but not queued: its status is `held_for_credits` and it includes the
 immutable `credit_hold_expires_at` deadline. Replenish existing credits before
 expiry; ordinary retries of the same ID are not newly charged. A repeated

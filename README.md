@@ -23,11 +23,11 @@ Each directory documents its runtime requirements, local setup, and protocol exa
 go get github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
 ```
 
-The tagged v0.1.0 targets the legacy API; the upcoming v2 candidate is not a registry release. See [release readiness](RELEASE_READINESS.md) for proposed package names and publication gates.
+The tagged v0.1.0 targets API v1. The dual-version v0.2.0 candidate is not a registry release. It defaults to API v1 for production and API v2 for the canonical development origin, with explicit version selection for compatible origins. See [release readiness](RELEASE_READINESS.md) for proposed package names and publication gates.
 
 ## Send and receive events
 
-- Use a project delivery API key on your backend to submit events. Reuse the same idempotency key and event data after an uncertain submission. An accepted event ID is not confirmation of delivery.
+- Use a project delivery API key on your backend to submit events. Reuse the same API origin, version, idempotency key and event data after an uncertain submission. There is no automatic fallback or resubmission. API v1 payloads are capped at 64 KiB and v2 at 256 KiB; v2 alone negotiates held receipts. An accepted event ID is not confirmation of delivery.
 - Use the destination signing secret on your receiver. Verify the original request bytes before decoding JSON. Deduplicate deliveries using an event ID authenticated by the signed body.
 - For browser applications, call your own backend instead of putting a Hookstride API key in browser code.
 

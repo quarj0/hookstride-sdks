@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -20,10 +21,10 @@ import (
 func TestSendEvent(t *testing.T) {
 	var writes atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/events/" ||
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/events/" ||
 			r.Header.Get("Authorization") != "Bearer test-key" ||
 			r.Header.Get("Idempotency-Key") != "order-123-paid" ||
-			r.Header.Get("X-Hookstride-Accept-Held-Events") != "1" ||
+			r.Header.Get("X-Hookstride-Accept-Held-Events") != "" ||
 			r.Header.Get("Content-Type") != "application/json" {
 			t.Error("unexpected request")
 		}
@@ -71,6 +72,10 @@ func TestNegotiatedCreditHold(t *testing.T) {
 		{202, receipt, true, true}, {200, receipt, true, false}, {429, receipt, false, false},
 		{202, `{"id":"event","status":"pending"}`, false, false},
 		{202, `{"id":"event","status":"held_for_credits"}`, false, false},
+		{201, receipt, false, false},
+		{202, `{"id":"event","status":"expired_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`, false, false},
+		{202, `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-02-30T00:00:00Z"}`, false, false},
+		{202, `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00"}`, false, false},
 	} {
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Hookstride-Accept-Held-Events") != "1" {
@@ -79,11 +84,11 @@ func TestNegotiatedCreditHold(t *testing.T) {
 			w.WriteHeader(tc.status)
 			fmt.Fprint(w, tc.body)
 		}))
-		c, err := hookstride.New(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()})
+		c, err := hookstride.NewWithAPIVersion(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()}, "v2")
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := c.SendEvent(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "hold.fixture", IdempotencyKey: "one"})
+		result, err := c.SendEventReceipt(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "hold.fixture", IdempotencyKey: "one"})
 		s.Close()
 		if tc.valid {
 			if err != nil || result.Created != tc.created || result.Event.Status != "held_for_credits" || result.Event.CreditHoldExpiresAt != "2026-12-22T00:00:00Z" {
@@ -92,6 +97,103 @@ func TestNegotiatedCreditHold(t *testing.T) {
 		} else if err == nil {
 			t.Fatalf("accepted invalid status %d", tc.status)
 		}
+	}
+}
+
+type versionTransport func(*http.Request) (*http.Response, error)
+
+func (f versionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAPIVersionSelection(t *testing.T) {
+	for _, tc := range []struct{ origin, explicit, expected string }{
+		{"", "", "v1"}, {"https://api-dev.hookstride.com", "", "v2"},
+		{"https://API-DEV.HOOKSTRIDE.COM:443/", "", "v2"},
+		{"https://api-dev.hookstride.com:8443", "", "v1"},
+		{"https://fixture.invalid", "v2", "v2"},
+		{"https://api-dev.hookstride.com", "v1", "v1"},
+	} {
+		var calls int
+		transport := versionTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Path != "/api/"+tc.expected+"/events/" || (r.Header.Get("X-Hookstride-Accept-Held-Events") == "1") != (tc.expected == "v2") {
+				t.Fatalf("wrong version path or held header")
+			}
+			return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(`{"id":"fixture","status":"pending"}`)), Header: make(http.Header)}, nil
+		})
+		config := hookstride.Config{APIKey: "fixture", BaseURL: tc.origin, HTTPClient: &http.Client{Transport: transport}}
+		var client *hookstride.Client
+		var err error
+		if tc.explicit == "" {
+			client, err = hookstride.New(config)
+		} else {
+			client, err = hookstride.NewWithAPIVersion(config, tc.explicit)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.SendEvent(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "test", IdempotencyKey: "same"}); err != nil || calls != 1 {
+			t.Fatalf("unexpected version send: %v, calls %d", err, calls)
+		}
+	}
+	if _, err := hookstride.NewWithAPIVersion(hookstride.Config{APIKey: "fixture"}, "v3"); err == nil {
+		t.Fatal("accepted invalid version")
+	}
+}
+
+func TestRealTLSVersionPayloadBoundariesAndLegacyHeldRejection(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		var calls atomic.Int32
+		limit := 64 * 1024
+		if version == "v2" {
+			limit = 256 * 1024
+		}
+		payload := strings.Repeat("é", (limit-2)/2)
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.URL.Path != "/api/"+version+"/events/" || r.Header.Get("Idempotency-Key") != "stable" {
+				t.Error("unexpected request")
+			}
+			var body struct{ Payload string }
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Payload != payload {
+				t.Error("payload changed")
+			}
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"id":"fixture","status":"pending"}`)
+		}))
+		client, err := hookstride.NewWithAPIVersion(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()}, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := hookstride.EventInput{Endpoint: "dest", EventType: "test", Payload: payload, IdempotencyKey: "stable"}
+		_, err = client.SendEvent(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input.Payload = payload + "x"
+		if _, err := client.SendEvent(context.Background(), input); err == nil || calls.Load() != 1 {
+			t.Fatal("oversized send attempted")
+		}
+		s.Close()
+	}
+	for _, code := range []int{200, 202, 429} {
+		var calls atomic.Int32
+		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Header.Get("X-Hookstride-Accept-Held-Events") != "" {
+				t.Error("v1 negotiated held")
+			}
+			w.WriteHeader(code)
+			fmt.Fprint(w, `{"id":"fixture","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`)
+		}))
+		client, err := hookstride.New(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.SendEvent(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "test", IdempotencyKey: "stable"})
+		if err == nil || calls.Load() != 1 {
+			t.Fatal("v1 accepted held or retried")
+		}
+		s.Close()
 	}
 }
 

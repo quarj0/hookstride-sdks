@@ -14,6 +14,28 @@ use std::{error::Error, fmt, time::Duration};
 const ORIGIN: &str = "https://api.hookstride.com";
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
+/// Selects a single intake contract. No automatic negotiation or fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiVersion {
+    V1,
+    V2,
+}
+impl ApiVersion {
+    fn path(self) -> &'static str {
+        match self {
+            Self::V1 => "/api/v1/events/",
+            Self::V2 => "/api/v2/events/",
+        }
+    }
+
+    fn payload_limit(self) -> usize {
+        match self {
+            Self::V1 => 64 * 1024,
+            Self::V2 => 256 * 1024,
+        }
+    }
+}
+
 /// Recommended maximum difference between receiver time and signing time.
 pub const DEFAULT_TOLERANCE_SECONDS: u64 = 300;
 
@@ -47,6 +69,7 @@ pub struct Hookstride {
     http: reqwest::Client,
     events: Url,
     authorization: HeaderValue,
+    version: ApiVersion,
 }
 
 #[derive(Serialize)]
@@ -78,8 +101,18 @@ impl Hookstride {
         Self::with_origin(api_key, ORIGIN)
     }
 
-    /// Pass an HTTPS origin you trust with the project key, such as a dev deployment.
+    /// Pass an HTTPS origin you trust. The canonical development origin defaults to
+    /// v2; production and other trusted HTTPS origins default to v1.
     pub fn with_origin(api_key: &str, origin: &str) -> Result<Self, ClientError> {
+        Self::configure(api_key, origin, None)
+    }
+
+    /// Select the API version explicitly, independently of the trusted origin.
+    pub fn with_origin_and_version(api_key: &str, origin: &str, version: ApiVersion) -> Result<Self, ClientError> {
+        Self::configure(api_key, origin, Some(version))
+    }
+
+    fn configure(api_key: &str, origin: &str, version: Option<ApiVersion>) -> Result<Self, ClientError> {
         if api_key.is_empty() || !api_key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
             return Err(ClientError::InvalidApiKey);
         }
@@ -100,14 +133,22 @@ impl Hookstride {
         {
             return Err(ClientError::InvalidOrigin);
         }
-        events.set_path("/api/v2/events/");
+        let version = version.unwrap_or_else(|| {
+            if authority.eq_ignore_ascii_case("api-dev.hookstride.com")
+                || authority.eq_ignore_ascii_case("api-dev.hookstride.com:443") {
+                ApiVersion::V2
+            } else {
+                ApiVersion::V1
+            }
+        });
+        events.set_path(version.path());
         let http = reqwest::Client::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|_| ClientError::Transport)?;
-        Ok(Self { http, events, authorization })
+        Ok(Self { http, events, authorization, version })
     }
 
     fn request(&self, input: SendEvent<'_>) -> Result<Request, ClientError> {
@@ -122,14 +163,28 @@ impl Hookstride {
         {
             return Err(ClientError::InvalidIdempotencyKey);
         }
-        let body = serde_json::to_vec(&input).map_err(|_| ClientError::InvalidEvent)?;
-        self.http.post(self.events.clone())
+        // Meter the exact UTF-8 JSON payload bytes, not the outer request.
+        let payload = serde_json::to_vec(input.payload).map_err(|_| ClientError::InvalidEvent)?;
+        if payload.len() > self.version.payload_limit() {
+            return Err(ClientError::InvalidEvent);
+        }
+        let mut body = br#"{"endpoint":"#.to_vec();
+        serde_json::to_writer(&mut body, input.endpoint).map_err(|_| ClientError::InvalidEvent)?;
+        body.extend_from_slice(br#","event_type":"#);
+        serde_json::to_writer(&mut body, input.event_type).map_err(|_| ClientError::InvalidEvent)?;
+        body.extend_from_slice(br#","payload":"#);
+        body.extend_from_slice(&payload);
+        body.push(b'}');
+        let request = self.http.post(self.events.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .header(CONTENT_TYPE, "application/json")
-            .header("Idempotency-Key", input.idempotency_key)
-            .header("X-Hookstride-Accept-Held-Events", "1")
-            .body(body)
-            .build()
+            .header("Idempotency-Key", input.idempotency_key);
+        let request = if self.version == ApiVersion::V2 {
+            request.header("X-Hookstride-Accept-Held-Events", "1")
+        } else {
+            request
+        };
+        request.body(body).build()
             .map_err(|_| ClientError::InvalidEvent)
     }
 
@@ -138,7 +193,7 @@ impl Hookstride {
         let request = self.request(input)?;
         let mut response = self.http.execute(request).await.map_err(|_| ClientError::Transport)?;
         let status = response.status();
-        accepted(status)?;
+        accepted(self.version, status)?;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Transport)? {
             if chunk.len() > RESPONSE_LIMIT - body.len() {
@@ -146,25 +201,70 @@ impl Hookstride {
             }
             body.extend_from_slice(&chunk);
         }
-        decode_event(status, &body)
+        decode_event(self.version, status, &body)
     }
 }
 
-fn accepted(status: StatusCode) -> Result<bool, ClientError> {
+fn accepted(version: ApiVersion, status: StatusCode) -> Result<bool, ClientError> {
     match status {
         StatusCode::OK => Ok(false),
-        StatusCode::CREATED | StatusCode::ACCEPTED => Ok(true),
+        StatusCode::CREATED => Ok(true),
+        StatusCode::ACCEPTED if version == ApiVersion::V2 => Ok(true),
+        StatusCode::ACCEPTED => Err(ClientError::InvalidResponse),
         status => Err(ClientError::Http(status.as_u16())),
     }
 }
 
-fn decode_event(status: StatusCode, body: &[u8]) -> Result<EventSubmission, ClientError> {
-    let created = accepted(status)?;
+// Validate a calendar date and an explicit RFC3339 UTC designator/offset.
+// Use bounded ASCII byte arithmetic to avoid any parsing panic or dependency.
+fn valid_hold_deadline(value: &str) -> bool {
+    let b = value.as_bytes();
+    if !(20..=35).contains(&b.len()) || !value.is_ascii() ||
+        b[4] != b'-' || b[7] != b'-' || b[10] != b'T' ||
+        b[13] != b':' || b[16] != b':' {
+        return false;
+    }
+    fn number(bytes: &[u8]) -> Option<u32> {
+        bytes.iter().try_fold(0u32, |n, &b| b.is_ascii_digit().then(|| n * 10 + u32::from(b - b'0')))
+    }
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(&b[0..4]), number(&b[5..7]), number(&b[8..10]),
+        number(&b[11..13]), number(&b[14..16]), number(&b[17..19])
+    ) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if year == 0 || day == 0 || day > max_day || hour > 23 || minute > 59 || second > 59 {
+        return false;
+    }
+    let mut tail = &b[19..];
+    if tail[0] == b'.' {
+        let digits = tail[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        tail = &tail[digits + 1..];
+    }
+    tail == b"Z" || (tail.len() == 6 && matches!(tail[0], b'+' | b'-') &&
+        tail[3] == b':' && number(&tail[1..3]).is_some_and(|n| n <= 23) &&
+        number(&tail[4..6]).is_some_and(|n| n <= 59))
+}
+
+fn decode_event(version: ApiVersion, status: StatusCode, body: &[u8]) -> Result<EventSubmission, ClientError> {
+    let created = accepted(version, status)?;
     let event: AcceptedEvent = serde_json::from_slice(body).map_err(|_| ClientError::InvalidResponse)?;
-    if event.id.is_empty() || event.status.is_empty()
+    let held = matches!(event.status.as_str(), "held_for_credits" | "expired_for_credits");
+    if event.id.trim().is_empty() || event.status.trim().is_empty()
         || (status == StatusCode::ACCEPTED && event.status != "held_for_credits")
-        || (matches!(event.status.as_str(), "held_for_credits" | "expired_for_credits")
-            && event.credit_hold_expires_at.as_deref().is_none_or(str::is_empty))
+        || (held && (version != ApiVersion::V2 || status == StatusCode::CREATED
+            || !event.credit_hold_expires_at.as_deref().is_some_and(valid_hold_deadline)))
     {
         return Err(ClientError::InvalidResponse);
     }
@@ -253,11 +353,11 @@ mod tests {
             idempotency_key: "order-123",
         }).unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
-        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v2/events/");
+        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v1/events/");
         assert_eq!(request.headers()[AUTHORIZATION], "Bearer test-key");
         assert!(request.headers()[AUTHORIZATION].is_sensitive());
         assert_eq!(request.headers()["Idempotency-Key"], "order-123");
-        assert_eq!(request.headers()["X-Hookstride-Accept-Held-Events"], "1");
+        assert!(!request.headers().contains_key("X-Hookstride-Accept-Held-Events"));
         assert_eq!(request.headers()[CONTENT_TYPE], "application/json");
         let body = request.body().and_then(|b| b.as_bytes()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({
@@ -279,17 +379,79 @@ mod tests {
             payload: &Value::Null, idempotency_key: " ",
         }), Err(ClientError::InvalidIdempotencyKey)));
         let accepted_body = br#"{"id":"one","status":"PENDING"}"#;
-        assert!(decode_event(StatusCode::CREATED, accepted_body).unwrap().created);
-        assert!(!decode_event(StatusCode::OK, accepted_body).unwrap().created);
+        assert!(decode_event(ApiVersion::V1, StatusCode::CREATED, accepted_body).unwrap().created);
+        assert!(!decode_event(ApiVersion::V1, StatusCode::OK, accepted_body).unwrap().created);
         let held = br#"{"id":"one","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}"#;
-        let created = decode_event(StatusCode::ACCEPTED, held).unwrap();
+        let created = decode_event(ApiVersion::V2, StatusCode::ACCEPTED, held).unwrap();
         assert!(created.created);
         assert_eq!(created.event.credit_hold_expires_at.as_deref(), Some("2026-12-22T00:00:00Z"));
-        assert!(!decode_event(StatusCode::OK, held).unwrap().created);
-        assert_eq!(decode_event(StatusCode::ACCEPTED, accepted_body), Err(ClientError::InvalidResponse));
-        assert_eq!(accepted(StatusCode::TOO_MANY_REQUESTS), Err(ClientError::Http(429)));
-        assert_eq!(accepted(StatusCode::CONFLICT), Err(ClientError::Http(409)));
-        assert_eq!(accepted(StatusCode::TEMPORARY_REDIRECT), Err(ClientError::Http(307)));
-        assert_eq!(decode_event(StatusCode::OK, br#"{"id":"","status":"PENDING"}"#), Err(ClientError::InvalidResponse));
+        assert!(!decode_event(ApiVersion::V2, StatusCode::OK, held).unwrap().created);
+        assert_eq!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, accepted_body), Err(ClientError::InvalidResponse));
+        assert_eq!(accepted(ApiVersion::V2, StatusCode::TOO_MANY_REQUESTS), Err(ClientError::Http(429)));
+        assert_eq!(accepted(ApiVersion::V2, StatusCode::CONFLICT), Err(ClientError::Http(409)));
+        assert_eq!(accepted(ApiVersion::V2, StatusCode::TEMPORARY_REDIRECT), Err(ClientError::Http(307)));
+        assert_eq!(decode_event(ApiVersion::V2, StatusCode::OK, br#"{"id":"","status":"PENDING"}"#), Err(ClientError::InvalidResponse));
     }
+    #[test]
+    fn defaults_and_explicit_versions() {
+        for (origin, expected) in [
+            ("https://api-dev.hookstride.com", ApiVersion::V2),
+            ("https://API-DEV.HOOKSTRIDE.COM:443/", ApiVersion::V2),
+            ("https://api-dev.hookstride.com:8443", ApiVersion::V1),
+            ("https://api.hookstride.com", ApiVersion::V1),
+            ("https://example.test", ApiVersion::V1),
+        ] {
+            let client = Hookstride::with_origin("test", origin).unwrap();
+            let request = client.request(SendEvent {
+                endpoint: "destination", event_type: "test", payload: &json!({}), idempotency_key: "stable",
+            }).unwrap();
+            assert_eq!(request.url().path(), expected.path());
+            assert_eq!(request.headers().contains_key("X-Hookstride-Accept-Held-Events"), expected == ApiVersion::V2);
+            assert_eq!(request.headers()["Idempotency-Key"], "stable");
+        }
+        let v2 = Hookstride::with_origin_and_version("test", ORIGIN, ApiVersion::V2).unwrap();
+        let v1 = Hookstride::with_origin_and_version("test", "https://api-dev.hookstride.com", ApiVersion::V1).unwrap();
+        assert_eq!(v2.events.path(), ApiVersion::V2.path());
+        assert_eq!(v1.events.path(), ApiVersion::V1.path());
+    }
+
+    #[test]
+    fn payload_boundary_is_exact_utf8_not_envelope_bytes() {
+        for version in [ApiVersion::V1, ApiVersion::V2] {
+            let client = Hookstride::with_origin_and_version("test", ORIGIN, version).unwrap();
+            let payload = json!("é".repeat((version.payload_limit() - 2) / 2));
+            let request = client.request(SendEvent {
+                endpoint: "destination", event_type: "test", payload: &payload, idempotency_key: "stable",
+            }).unwrap();
+            let body = request.body().unwrap().as_bytes().unwrap();
+            assert!(body.len() > version.payload_limit());
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap()["payload"], payload);
+            let oversized = json!("é".repeat((version.payload_limit() - 2) / 2) + "x");
+            assert!(matches!(client.request(SendEvent {
+                endpoint: "destination", event_type: "test", payload: &oversized, idempotency_key: "stable",
+            }), Err(ClientError::InvalidEvent)));
+        }
+    }
+
+    #[test]
+    fn version_and_hold_receipt_validation() {
+        let held = br#"{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00.123456789Z"}"#;
+        let expired = br#"{"id":"event","status":"expired_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00+00:00"}"#;
+        for status in [StatusCode::OK, StatusCode::CREATED, StatusCode::ACCEPTED] {
+            assert_eq!(decode_event(ApiVersion::V1, status, held), Err(ClientError::InvalidResponse));
+        }
+        assert_eq!(decode_event(ApiVersion::V2, StatusCode::CREATED, held), Err(ClientError::InvalidResponse));
+        assert_eq!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, expired), Err(ClientError::InvalidResponse));
+        assert_eq!(decode_event(ApiVersion::V2, StatusCode::CREATED, expired), Err(ClientError::InvalidResponse));
+        assert!(!decode_event(ApiVersion::V2, StatusCode::OK, expired).unwrap().created);
+        assert!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, held).unwrap().created);
+        for deadline in ["bad", "2026-12-27T00:00:00", "2026-02-29T00:00:00Z",
+            "2026-12-27T00:00:00+00:99", "2026-12-27T25:00:00Z", "2026-12-27T00:00:00.Z"] {
+            let body = serde_json::to_vec(&json!({"id":"event","status":"held_for_credits","credit_hold_expires_at":deadline})).unwrap();
+            assert_eq!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, &body), Err(ClientError::InvalidResponse));
+        }
+        assert!(valid_hold_deadline("2028-02-29T00:00:00-01:30"));
+        assert_eq!(accepted(ApiVersion::V1, StatusCode::TOO_MANY_REQUESTS), Err(ClientError::Http(429)));
+    }
+
 }

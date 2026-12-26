@@ -53,9 +53,18 @@ Reject a `nil` result. For a valid default envelope, use its signed `id` for ded
 
 See the [receiving guide](https://hookstride.com/docs#receive-webhooks) for the signing contract. The Ruby SDK is licensed under MIT.
 
+### API version compatibility
+
+Production and other trusted HTTPS origins default to API v1 (64 KiB serialized
+JSON payload maximum). The canonical development HTTPS origin defaults to API v2
+(256 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
+there is no automatic fallback or retry. For example, `Hookstride::Client.new(api_key: key, base_url: "https://api-dev.hookstride.com", api_version: "v2")`.
+Use credentials for the selected environment. Production v2 availability must be
+confirmed independently; SDK compatibility does not activate it.
+
 ### Credit exhaustion receipts
 
-The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+Only API v2 advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
 is accepted but not queued: its status is `held_for_credits` and it includes the
 immutable `credit_hold_expires_at` deadline. Replenish existing credits before
 expiry; ordinary retries of the same ID are not newly charged. A repeated

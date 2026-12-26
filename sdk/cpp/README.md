@@ -70,9 +70,18 @@ const bool authentic = hookstride::verify_signature(raw_body, headers, signing_s
 
 Verification uses HMAC-SHA256 over `timestamp + "." + raw_body` and accepts at most five minutes of clock difference by default. Do not re-serialize the body before checking it. For the default envelope, use `verify_envelope(raw_body, headers, signing_secret, webhook_id_header)` to also match `X-Webhook-Id` against the authenticated body. For raw or mapped payloads, use `verify_signature` and deduplicate by an authenticated ID you included in the body. Signature verification does not by itself prevent replay.
 
+### API version compatibility
+
+Production and other trusted HTTPS origins default to API v1 (64 KiB serialized
+JSON payload maximum). The canonical development HTTPS origin defaults to API v2
+(256 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
+there is no automatic fallback or retry. For example, `hookstride::client_options{.base_url = "https://api-dev.hookstride.com", .api_version = "v2"}`.
+Use credentials for the selected environment. Production v2 availability must be
+confirmed independently; SDK compatibility does not activate it.
+
 ### Credit exhaustion receipts
 
-The SDK advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
+Only API v2 advertises `X-Hookstride-Accept-Held-Events: 1`. A new HTTP 202 receipt
 is accepted but not queued: its status is `held_for_credits` and it includes the
 immutable `credit_hold_expires_at` deadline. Replenish existing credits before
 expiry; ordinary retries of the same ID are not newly charged. A repeated

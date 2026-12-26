@@ -10,7 +10,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -29,6 +32,9 @@ public final class HookstrideClient {
     private static final Pattern KEY = Pattern.compile("[!-~]+");
     private static final Pattern IDEMPOTENCY = Pattern.compile("[!-~]{1,255}");
     private static final Pattern EVENT_TYPE = Pattern.compile("[ -~]{1,160}");
+    private static final Pattern HOLD_DEADLINE = Pattern.compile(
+            "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}" +
+            "(?:\\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])");
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
@@ -36,6 +42,7 @@ public final class HookstrideClient {
     private final String apiKey;
     private final URI eventUrl;
     private final Exchange exchange;
+    private final String apiVersion;
 
     public HookstrideClient(String apiKey) {
         this(apiKey, DEFAULT_ORIGIN);
@@ -43,10 +50,19 @@ public final class HookstrideClient {
 
     /** The optional base URI must be a trusted HTTPS origin, not user input. */
     public HookstrideClient(String apiKey, URI origin) {
-        this(apiKey, origin, secureExchange());
+        this(apiKey, origin, null, secureExchange());
+    }
+
+    /** Select v1 or v2 independently of the origin, with no automatic fallback. */
+    public HookstrideClient(String apiKey, URI origin, String apiVersion) {
+        this(apiKey, origin, requireVersion(apiVersion), secureExchange());
     }
 
     HookstrideClient(String apiKey, URI origin, Exchange exchange) {
+        this(apiKey, origin, null, exchange);
+    }
+
+    HookstrideClient(String apiKey, URI origin, String apiVersion, Exchange exchange) {
         if (apiKey == null || !KEY.matcher(apiKey).matches()) {
             throw new IllegalArgumentException("A project delivery API key is required.");
         }
@@ -57,8 +73,20 @@ public final class HookstrideClient {
             throw new IllegalArgumentException("Origin must be HTTPS with no credentials, path, query or fragment.");
         }
         this.apiKey = apiKey;
-        this.eventUrl = origin.resolve("/api/v2/events/");
+        // Only the exact canonical development origin selects v2 by default.
+        String authority = origin.getRawAuthority();
+        boolean canonicalDev = "api-dev.hookstride.com".equalsIgnoreCase(authority) ||
+                "api-dev.hookstride.com:443".equalsIgnoreCase(authority);
+        this.apiVersion = apiVersion != null ? requireVersion(apiVersion) : canonicalDev ? "v2" : "v1";
+        this.eventUrl = origin.resolve("/api/" + this.apiVersion + "/events/");
         this.exchange = Objects.requireNonNull(exchange);
+    }
+
+    private static String requireVersion(String value) {
+        if (!"v1".equals(value) && !"v2".equals(value)) {
+            throw new IllegalArgumentException("Select API version v1 or v2.");
+        }
+        return value;
     }
 
     /** Accepts a new event, or returns the existing event for the same idempotency key and data. */
@@ -72,30 +100,53 @@ public final class HookstrideClient {
             throw new IllegalArgumentException("Idempotency key must have 1–255 printable ASCII characters without spaces.");
         }
         validatePayload(payload, 0);
-        var message = JSON.createObjectNode().put("endpoint", destinationId).put("event_type", eventType);
-        message.set("payload", payload);
-        HttpRequest request = HttpRequest.newBuilder(eventUrl)
+        // Serialize once, then meter the exact UTF-8 payload bytes, not the
+        // outer request envelope. Construct the envelope from encoded fields.
+        byte[] body;
+        try {
+            byte[] encodedPayload = JSON.writeValueAsBytes(payload);
+            int limit = apiVersion.equals("v2") ? 256 * 1024 : 64 * 1024;
+            if (encodedPayload.length > limit) {
+                throw new IllegalArgumentException("JSON payload exceeds the selected API version limit.");
+            }
+            var message = new ByteArrayOutputStream(encodedPayload.length + 128);
+            message.writeBytes("{\"endpoint\":".getBytes(StandardCharsets.UTF_8));
+            message.writeBytes(JSON.writeValueAsBytes(destinationId));
+            message.writeBytes(",\"event_type\":".getBytes(StandardCharsets.UTF_8));
+            message.writeBytes(JSON.writeValueAsBytes(eventType));
+            message.writeBytes(",\"payload\":".getBytes(StandardCharsets.UTF_8));
+            message.writeBytes(encodedPayload);
+            message.write('}');
+            body = message.toByteArray();
+        } catch (IOException e) {
+            throw new IOException("Could not serialize the event payload.");
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder(eventUrl)
                 .timeout(TIMEOUT)
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
-                .header("Idempotency-Key", idempotencyKey)
-                .header("X-Hookstride-Accept-Held-Events", "1")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(message)))
-                .build();
+                .header("Idempotency-Key", idempotencyKey);
+        if (apiVersion.equals("v2")) {
+            builder.header("X-Hookstride-Accept-Held-Events", "1");
+        }
+        HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         Response response = exchange.send(request);
-        if (response.status != 200 && response.status != 201 && response.status != 202) {
+        if (response.status != 200 && response.status != 201 &&
+                !(apiVersion.equals("v2") && response.status == 202)) {
             throw new HookstrideException(response.status);
         }
         try {
             JsonNode event = JSON.readTree(response.body);
             if (event != null && event.isObject() && nonemptyText(event.get("id")) &&
-                    nonemptyText(event.get("status"))) {
+                    nonemptyText(event.get("status")) && !event.get("id").textValue().isBlank() &&
+                    !event.get("status").textValue().isBlank()) {
                 String status = event.get("status").textValue();
                 boolean held = status.equals("held_for_credits") || status.equals("expired_for_credits");
                 String deadline = nonemptyText(event.get("credit_hold_expires_at"))
                         ? event.get("credit_hold_expires_at").textValue() : null;
                 if ((response.status == 202 && !status.equals("held_for_credits")) ||
-                        (held && deadline == null)) {
+                        (held && (!apiVersion.equals("v2") || response.status == 201 ||
+                                !validHoldDeadline(deadline)))) {
                     throw new IOException("Hookstride returned an invalid credit-hold response.");
                 }
                 return new Submission(event.get("id").textValue(), status,
@@ -105,6 +156,18 @@ public final class HookstrideClient {
             // Omit the raw response and parser error from the public error.
         }
         throw new IOException("Hookstride returned an invalid event response.");
+    }
+
+    private static boolean validHoldDeadline(String value) {
+        if (value == null || !HOLD_DEADLINE.matcher(value).matches()) {
+            return false;
+        }
+        int offsetLength = value.endsWith("Z") ? 1 : 6;
+        try {
+            return LocalDateTime.parse(value.substring(0, value.length() - offsetLength)).getYear() > 0;
+        } catch (DateTimeParseException e) {
+            return false;
+        }
     }
 
     private static void validatePayload(JsonNode value, int depth) {

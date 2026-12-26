@@ -28,17 +28,19 @@ class Fixture(BaseHTTPRequestHandler):
         if key == "redirect":
             self.send_response(307)
             self.send_header("Location", "/must-not-follow")
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if key not in {"order-42", "hold"}:
             self.send_error(400)
             return
-        self.send_response(202 if key == "hold" else 201)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
         body = (b'{"id":"event-42","status":"held_for_credits",'
                 b'"credit_hold_expires_at":"2026-12-22T00:00:00Z"}') if key == "hold" else (
                     b'{"id":"event-42","status":"PENDING"}')
+        self.send_response(202 if key == "hold" else 201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
         self.wfile.write(body)
 
 

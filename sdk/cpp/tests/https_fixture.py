@@ -26,6 +26,12 @@ def main() -> None:
                 code = 202 if sum(record[2] == "hold" for record in records) == 1 else 200
             elif key == "conflict":
                 code = 409
+            elif key == "capacity":
+                code = 429
+            elif key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "expired-202"):
+                code = 202
+            elif key in ("new-held", "empty-status", "v1-accepted", "v1-limit", "v2-limit"):
+                code = 201
             elif key == "redirect":
                 code = 302
             else:
@@ -38,6 +44,13 @@ def main() -> None:
                     b'{"id":"event","status":"PENDING"}'
                     if code in (200, 201) else b"private response"
                 )
+            if key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "new-held", "expired-202", "empty-status"):
+                status = "expired_for_credits" if key == "expired-202" else "held_for_credits"
+                if key == "empty-status":
+                    status = ""
+                deadline = {"bad-deadline": "tomorrow", "bad-calendar": "2026-02-30T00:00:00Z",
+                            "no-zone": "2026-12-22T00:00:00"}.get(key, "2026-12-22T00:00:00Z")
+                response = json.dumps({"id": "held", "status": status, "credit_hold_expires_at": deadline}).encode()
             self.send_response(code)
             if code == 302:
                 self.send_header("Location", "/must-not-follow")
@@ -86,8 +99,18 @@ def main() -> None:
     assert records == [
         ("/api/v2/events/", "Bearer test-api-key", idempotency, "application/json", "1", expected)
         for idempotency in (
-            "payment-order-123", "payment-order-123", "hold", "hold", "conflict", "redirect",
+            "payment-order-123", "payment-order-123", "hold", "hold", "conflict", "redirect", "capacity",
         )
+    ] + [
+        ("/api/v1/events/", "Bearer test-api-key", key, "application/json", None, expected)
+        for key in ("v1-accepted", "v1-hold")
+    ] + [
+        ("/api/v2/events/", "Bearer test-api-key", key, "application/json", "1", expected)
+        for key in ("bad-deadline", "bad-calendar", "no-zone", "new-held", "expired-202", "empty-status")
+    ] + [
+        (f"/api/{version}/events/", "Bearer test-api-key", f"{version}-limit", "application/json",
+         flag, {**expected, "payload": "a" * (size - 2)})
+        for version, size, flag in (("v1", 65536, None), ("v2", 262144, "1"))
     ], "HTTPS fixture received an unexpected request"
 
 

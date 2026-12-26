@@ -18,7 +18,7 @@ export class HookstrideError extends Error {
   constructor(status: number);
 }
 export class Hookstride {
-  constructor(options: { apiKey: string; baseUrl?: string; fetch?: typeof globalThis.fetch });
+  constructor(options: { apiKey: string; baseUrl?: string; apiVersion?: "v1" | "v2"; fetch?: typeof globalThis.fetch });
   sendEvent(options: EventRequest): Promise<{ event: AcceptedEvent; created: boolean }>;
 }
 export interface SignatureOptions {

@@ -3,7 +3,7 @@ name: SDK validation (no publication)
 
 on:
   push:
-    branches: [fix/v2-sdk-transport-migration, release/sdk-registry-readiness]
+    branches: [main, fix/v2-sdk-transport-migration, release/sdk-registry-readiness, release/sdk-dual-api-compatibility-20261226]
   pull_request:
     branches: [main, fix/v2-sdk-transport-migration]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -71,6 +71,24 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
           go build ./...
+      - name: Upgrade an independent genuine v0.1.0 consumer without changing its source
+        env:
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          cp fixtures/go-v01-consumer/main.go "$tmp/main.go"
+          cd "$tmp"
+          go mod init example.invalid/legacy-consumer
+          go mod edit -require github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
+          cp "$GITHUB_WORKSPACE/fixtures/go-v01-consumer/go.sum" go.sum
+          go mod download -json github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
+          go run .
+          go mod edit -replace github.com/quarj0/hookstride-sdks/sdk/go="$GITHUB_WORKSPACE/sdk/go"
+          GOPROXY=off go run .
 
   java:
     if: github.repository == 'quarj0/hookstride-sdks'
@@ -147,7 +165,7 @@ jobs:
           # Compile a separate consumer against the extracted, installed declarations.
           cat > consumer.ts <<'TS'
           import { Hookstride, type AcceptedEvent, type EventRequest, verifyDelivery } from "hookstride";
-          const client = new Hookstride({ apiKey: "fixture-key" });
+          const client = new Hookstride({ apiKey: "fixture-key", baseUrl: "https://api-dev.hookstride.com", apiVersion: "v2" });
           const input: EventRequest = { endpoint: "fixture", eventType: "test", payload: { value: 1 }, idempotencyKey: "fixture" };
           async function send(): Promise<AcceptedEvent> { return (await client.sendEvent(input)).event; }
           const verify: typeof verifyDelivery = verifyDelivery;
@@ -155,6 +173,7 @@ jobs:
           void verify;
           TS
           npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext consumer.ts
+          python3 "$GITHUB_WORKSPACE/fixtures/compat_https.py" node "$tmp/node_modules/hookstride/index.js"
 
   php:
     if: github.repository == 'quarj0/hookstride-sdks'
@@ -226,6 +245,7 @@ jobs:
           PYTHONPATH="$tmp/consumer" python -m unittest discover -s tests -v
           PYTHONPATH="$tmp/consumer" python -c \
             'from importlib.resources import files; assert files("hookstride").joinpath("py.typed").is_file()'
+          PYTHONPATH="$tmp/consumer" python "$GITHUB_WORKSPACE/fixtures/compat_https.py" python
 
   ruby:
     if: github.repository == 'quarj0/hookstride-sdks'

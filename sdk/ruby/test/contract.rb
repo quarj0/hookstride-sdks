@@ -18,8 +18,8 @@ fixture_payload = { "amount" => 250 }
 arguments = { endpoint: "destination-42", event_type: "order.completed", payload: fixture_payload, idempotency_key: "order-42" }
 calls = 0
 client = Hookstride::Client.new(api_key: "fixture-key", transport: lambda { |uri, headers, body|
-  equal(uri.to_s, "https://api.hookstride.com/api/v2/events/", "canonical endpoint")
-  equal(headers, { "Authorization" => "Bearer fixture-key", "Content-Type" => "application/json", "Idempotency-Key" => "order-42", "X-Hookstride-Accept-Held-Events" => "1" }, "header contract")
+  equal(uri.to_s, "https://api.hookstride.com/api/v1/events/", "canonical endpoint")
+  equal(headers, { "Authorization" => "Bearer fixture-key", "Content-Type" => "application/json", "Idempotency-Key" => "order-42" }, "header contract")
   equal(JSON.parse(body), { "endpoint" => "destination-42", "event_type" => "order.completed", "payload" => fixture_payload }, "payload contract")
   calls += 1
   [calls == 1 ? 201 : 200, '{"id":"event-42","status":"PENDING"}']
@@ -35,10 +35,10 @@ raises(ArgumentError) { Hookstride::Client.new(api_key: "fixture-key", base_url:
 raises(ArgumentError) { Hookstride::Client.new(api_key: "fixture-key", base_url: "https://wrong.invalid:99999") }
 held = { "id" => "event-42", "status" => "held_for_credits", "credit_hold_expires_at" => "2026-12-22T00:00:00Z" }
 [202, 200].each do |code|
-  hold_client = Hookstride::Client.new(api_key: "fixture-key", transport: ->(*) { [code, JSON.generate(held)] })
+  hold_client = Hookstride::Client.new(api_key: "fixture-key", api_version: "v2", transport: ->(*) { [code, JSON.generate(held)] })
   equal(hold_client.send_event(**arguments), { event: held, created: code == 202 }, "negotiated credit hold")
 end
-invalid_hold = Hookstride::Client.new(api_key: "fixture-key", transport: ->(*) { [202, '{"id":"event","status":"pending"}'] })
+invalid_hold = Hookstride::Client.new(api_key: "fixture-key", api_version: "v2", transport: ->(*) { [202, '{"id":"event","status":"pending"}'] })
 raises(Hookstride::ResponseError) { invalid_hold.send_event(**arguments) }
 conflict = Hookstride::Client.new(api_key: "fixture-key", transport: ->(*) { [409, "private provider detail"] })
 error = raises(Hookstride::HttpError) { conflict.send_event(**arguments) }
@@ -47,6 +47,45 @@ equal(error.message.include?("private provider detail"), false, "no body in erro
 bad_response = Hookstride::Client.new(api_key: "fixture-key", transport: ->(*) { [201, "private invalid JSON"] })
 error = raises(Hookstride::ResponseError) { bad_response.send_event(**arguments) }
 equal(error.cause, nil, "malformed response not retained")
+
+[
+  ["https://API-DEV.HOOKSTRIDE.COM:443/", nil, "v2"],
+  ["https://api-dev.hookstride.com:444", nil, "v1"],
+  ["https://api-dev.hookstride.com", "v1", "v1"],
+  ["https://other.example", "v2", "v2"],
+  ["https://other.example", nil, "v1"]
+].each do |origin, override, version|
+  requests = 0
+  sdk = Hookstride::Client.new(api_key: "fixture-key", base_url: origin, api_version: override, transport: lambda { |uri, headers, _|
+    requests += 1
+    equal(uri.path, "/api/#{version}/events/", "selected API version")
+    equal(headers["X-Hookstride-Accept-Held-Events"], version == "v2" ? "1" : nil, "version-specific hold header")
+    equal(headers["Idempotency-Key"], "order-42", "stable supplied key")
+    [201, '{"id":"event","status":"PENDING"}']
+  })
+  limit = (version == "v2" ? 256 : 64) * 1024
+  sdk.send_event(**arguments.merge(payload: "a" * (limit - 2)))
+  raises(ArgumentError) { sdk.send_event(**arguments.merge(payload: "a" * (limit - 1))) }
+  equal(requests, 1, "exact payload byte boundary")
+end
+raises(ArgumentError) { Hookstride::Client.new(api_key: "fixture-key", api_version: "") }
+[
+  ["v1", 202, held, Hookstride::HttpError],
+  ["v1", 200, held, Hookstride::ResponseError],
+  ["v2", 201, held, Hookstride::ResponseError],
+  ["v2", 202, held.merge("status" => "expired_for_credits"), Hookstride::ResponseError],
+  ["v2", 202, held.merge("credit_hold_expires_at" => "2026-02-30T00:00:00Z"), Hookstride::ResponseError],
+  ["v2", 202, held.merge("credit_hold_expires_at" => "2026-12-22T00:00:00"), Hookstride::ResponseError],
+  ["v2", 429, held, Hookstride::HttpError]
+].each do |version, code, receipt, type|
+  requests = 0
+  sdk = Hookstride::Client.new(api_key: "fixture-key", api_version: version, transport: lambda { |*|
+    requests += 1
+    [code, JSON.generate(receipt)]
+  })
+  raises(type) { sdk.send_event(**arguments) }
+  equal(requests, 1, "reject response without retry")
+end
 
 body = '{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}'
 timestamp = "1796515200"
@@ -65,7 +104,7 @@ equal(Hookstride::Verifier.verify_signature(**mapped), true, "signed mapped deli
 equal(Hookstride::Verifier.verify_delivery(webhook_id: "test-event", **mapped), nil, "mapped data is not the default envelope")
 
 if ARGV.first
-  actual = Hookstride::Client.new(api_key: "fixture-key", base_url: ARGV.first)
+  actual = Hookstride::Client.new(api_key: "fixture-key", base_url: ARGV.first, api_version: "v2")
   equal(actual.send_event(**arguments), { event: accepted, created: true }, "built-in TLS transport")
   equal(actual.send_event(**arguments.merge(idempotency_key: "hold")), { event: held, created: true }, "built-in TLS held receipt")
   error = raises(Hookstride::HttpError) { actual.send_event(**arguments.merge(idempotency_key: "redirect")) }

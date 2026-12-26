@@ -15,13 +15,12 @@ test("sends the documented request and distinguishes initial acceptance and idem
     payload: { amount: 250 }, idempotencyKey: "payment-order-123" };
   let count = 0;
   const client = new Hookstride({ apiKey: "test-api-key", fetch: async (url, init) => {
-    assert.equal(url, "https://api.hookstride.com/api/v2/events/");
+    assert.equal(url, "https://api.hookstride.com/api/v1/events/");
     assert.equal(init.method, "POST");
     assert.equal(init.redirect, "error");
     assert(init.signal instanceof AbortSignal);
     assert.deepEqual(init.headers, { Authorization: "Bearer test-api-key",
-      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123",
-      "X-Hookstride-Accept-Held-Events": "1" });
+      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123" });
     assert.deepEqual(JSON.parse(init.body), { endpoint: "destination-id",
       event_type: "payment.completed", payload: { amount: 250 } });
     return Response.json({ id: "event", status: "PENDING" }, { status: count++ ? 200 : 201 });
@@ -34,7 +33,7 @@ test("negotiates 202 held receipts and preserves idempotency and rejection", asy
   const input = { endpoint: "fixture", eventType: "test", payload: {}, idempotencyKey: "one" };
   const held = { id: "receipt", status: "held_for_credits", credit_hold_expires_at: "2026-12-22T00:00:00Z" };
   for (const code of [202, 200, 429]) {
-    const client = new Hookstride({ apiKey: "fixture", fetch: async (_, req) => {
+    const client = new Hookstride({ apiKey: "fixture", baseUrl: "https://api-dev.hookstride.com", fetch: async (_, req) => {
       assert.equal(req.headers["X-Hookstride-Accept-Held-Events"], "1");
       assert.equal(req.headers["Idempotency-Key"], "one");
       return Response.json(held, { status: code });
@@ -43,9 +42,61 @@ test("negotiates 202 held receipts and preserves idempotency and rejection", asy
     else assert.deepEqual(await client.sendEvent(input), { event: held, created: code === 202 });
   }
   for (const body of [{ id: "receipt", status: "pending" }, { id: "receipt", status: "held_for_credits" }]) {
-    const invalid = new Hookstride({ apiKey: "fixture", fetch: async () => Response.json(body, { status: 202 }) });
+    const invalid = new Hookstride({ apiKey: "fixture", apiVersion: "v2", fetch: async () => Response.json(body, { status: 202 }) });
     await assert.rejects(invalid.sendEvent(input), TypeError);
   }
+});
+
+test("dual-version defaults, explicit override, and exact UTF-8 payload caps", async () => {
+  const input = { endpoint: "dest", eventType: "test", idempotencyKey: "one" };
+  for (const [options, version] of [
+    [{}, "v1"],
+    [{baseUrl: "https://API-DEV.HOOKSTRIDE.COM:443/"}, "v2"],
+    [{baseUrl: "https://api-dev.hookstride.com:8443"}, "v1"],
+    [{baseUrl: "https://fixture.invalid", apiVersion: "v2"}, "v2"],
+    [{baseUrl: "https://api-dev.hookstride.com", apiVersion: "v1"}, "v1"],
+  ]) {
+    let sent = 0;
+    const limit = (version === "v1" ? 64 : 256) * 1024;
+    const payload = "é".repeat((limit - 2) / 2);
+    const client = new Hookstride({ apiKey: "fixture", ...options, fetch: async (url, req) => {
+      sent++;
+      assert.equal(new URL(url).pathname, "/api/" + version + "/events/");
+      assert.equal(req.headers["X-Hookstride-Accept-Held-Events"], version === "v2" ? "1" : undefined);
+      assert.equal(JSON.parse(req.body).payload, payload);
+      return Response.json({id:"fixture", status:"pending"}, {status:201});
+    }});
+    await client.sendEvent({...input, payload});
+    await assert.rejects(client.sendEvent({...input, payload: payload + "x"}), TypeError);
+    assert.equal(sent, 1);
+  }
+  assert.throws(() => new Hookstride({apiKey:"fixture", apiVersion:"v3"}), TypeError);
+});
+
+test("malformed, cross-version or impossible held receipts do not trigger a second POST", async () => {
+  const input = {endpoint:"dest", eventType:"test", payload:{}, idempotencyKey:"same"};
+  const held = {id:"fixture", status:"held_for_credits", credit_hold_expires_at:"2026-12-22T00:00:00Z"};
+  const cases = [
+    ["v1", 202, held], ["v1", 200, held], ["v2", 201, held],
+    ["v2", 202, {...held, status:"expired_for_credits"}],
+    ["v2", 202, {...held, credit_hold_expires_at:"2026-02-30T00:00:00Z"}],
+    ["v2", 202, {...held, credit_hold_expires_at:"2026-12-22T00:00:00"}],
+    ["v2", 200, {id:"", status:"pending"}],
+    ["v2", 200, {id:"fixture", status:[]}],
+  ];
+  for (const [apiVersion, code, data] of cases) {
+    let sent = 0;
+    const client = new Hookstride({apiKey:"fixture", apiVersion, fetch:async (_,req) => {
+      sent++;
+      assert.equal(req.headers["Idempotency-Key"], "same");
+      return Response.json(data,{status:code});
+    }});
+    await assert.rejects(client.sendEvent(input));
+    assert.equal(sent, 1);
+  }
+  const expired = {...held,status:"expired_for_credits"};
+  const client = new Hookstride({apiKey:"fixture", apiVersion:"v2", fetch:async () => Response.json(expired,{status:200})});
+  assert.deepEqual(await client.sendEvent(input), {event:expired, created:false});
 });
 
 test("reports conflict without leaking response text and rejects invalid input before sending", async () => {
