@@ -4,6 +4,8 @@ const origin = "https://api.hookstride.com";
 const epoch = () => Math.floor(Date.now() / 1000);
 const maxResponseBytes = 1 << 20;
 const heldStates = new Set(["held_for_credits", "expired_for_credits"]);
+const v2States = new Set(["pending", "delivering", "delivered", "failed", ...heldStates]);
+const eventIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/i;
 
 function validDeadline(value) {
   if (typeof value !== "string") return false;
@@ -57,6 +59,8 @@ export class Hookstride {
     if (typeof apiKey !== "string" || !/^[\x21-\x7e]+(?![\s\S])/.test(apiKey)) {
       throw new TypeError("A project delivery API key is required.");
     }
+    const rawOrigin = typeof baseUrl === "string" ? /^https:\/\/([^/?#@\\\s]+)\/?(?![\s\S])/i.exec(baseUrl) : null;
+    if (!rawOrigin) throw new TypeError("baseUrl must be an HTTPS origin without credentials or a path.");
     const url = new URL(baseUrl);
     if (url.protocol !== "https:" || url.username || url.password ||
         url.pathname !== "/" || url.search || url.hash) {
@@ -64,7 +68,7 @@ export class Hookstride {
     }
     if (typeof fetch !== "function") throw new TypeError("A fetch function is required.");
     this.#key = apiKey;
-    if (apiVersion === undefined) apiVersion = url.origin === "https://api-dev.hookstride.com" ? "v2" : "v1";
+    if (apiVersion === undefined) apiVersion = ["api-dev.hookstride.com", "api-dev.hookstride.com:443"].includes(rawOrigin[1].toLowerCase()) ? "v2" : "v1";
     if (apiVersion !== "v1" && apiVersion !== "v2") throw new TypeError("apiVersion must be v1 or v2.");
     this.#version = apiVersion;
     this.#events = new URL("/api/" + apiVersion + "/events/", url).href;
@@ -110,6 +114,9 @@ export class Hookstride {
     }
     const event = await readReceipt(response);
     if (!event || typeof event.id !== "string" || !event.id || typeof event.status !== "string" || !event.status) {
+      throw new TypeError("Hookstride returned an invalid event response.");
+    }
+    if (v2 && (!eventIdPattern.test(event.id) || !v2States.has(event.status))) {
       throw new TypeError("Hookstride returned an invalid event response.");
     }
     const held = heldStates.has(event.status);

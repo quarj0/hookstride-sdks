@@ -113,6 +113,10 @@ impl Hookstride {
     }
 
     fn configure(api_key: &str, origin: &str, version: Option<ApiVersion>) -> Result<Self, ClientError> {
+        Self::configure_with_builder(api_key, origin, version, reqwest::Client::builder())
+    }
+
+    fn configure_with_builder(api_key: &str, origin: &str, version: Option<ApiVersion>, builder: reqwest::ClientBuilder) -> Result<Self, ClientError> {
         if api_key.is_empty() || !api_key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
             return Err(ClientError::InvalidApiKey);
         }
@@ -142,7 +146,7 @@ impl Hookstride {
             }
         });
         events.set_path(version.path());
-        let http = reqwest::Client::builder()
+        let http = builder
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(15))
@@ -210,7 +214,6 @@ fn accepted(version: ApiVersion, status: StatusCode) -> Result<bool, ClientError
         StatusCode::OK => Ok(false),
         StatusCode::CREATED => Ok(true),
         StatusCode::ACCEPTED if version == ApiVersion::V2 => Ok(true),
-        StatusCode::ACCEPTED => Err(ClientError::InvalidResponse),
         status => Err(ClientError::Http(status.as_u16())),
     }
 }
@@ -257,11 +260,20 @@ fn valid_hold_deadline(value: &str) -> bool {
         number(&tail[4..6]).is_some_and(|n| n <= 59))
 }
 
+fn canonical_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36 && bytes.iter().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { *b == b'-' } else { b.is_ascii_hexdigit() }
+    })
+}
+
 fn decode_event(version: ApiVersion, status: StatusCode, body: &[u8]) -> Result<EventSubmission, ClientError> {
     let created = accepted(version, status)?;
     let event: AcceptedEvent = serde_json::from_slice(body).map_err(|_| ClientError::InvalidResponse)?;
     let held = matches!(event.status.as_str(), "held_for_credits" | "expired_for_credits");
-    if event.id.trim().is_empty() || event.status.trim().is_empty()
+    if event.id.is_empty() || event.status.is_empty()
+        || (version == ApiVersion::V2 && (!canonical_uuid(&event.id)
+            || !matches!(event.status.as_str(), "pending" | "delivering" | "delivered" | "failed" | "held_for_credits" | "expired_for_credits")))
         || (status == StatusCode::ACCEPTED && event.status != "held_for_credits")
         || (held && (version != ApiVersion::V2 || status == StatusCode::CREATED
             || !event.credit_hold_expires_at.as_deref().is_some_and(valid_hold_deadline)))
@@ -381,7 +393,7 @@ mod tests {
         let accepted_body = br#"{"id":"one","status":"PENDING"}"#;
         assert!(decode_event(ApiVersion::V1, StatusCode::CREATED, accepted_body).unwrap().created);
         assert!(!decode_event(ApiVersion::V1, StatusCode::OK, accepted_body).unwrap().created);
-        let held = br#"{"id":"one","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}"#;
+        let held = br#"{"id":"12345678-1234-4234-8234-123456789abc","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}"#;
         let created = decode_event(ApiVersion::V2, StatusCode::ACCEPTED, held).unwrap();
         assert!(created.created);
         assert_eq!(created.event.credit_hold_expires_at.as_deref(), Some("2026-12-22T00:00:00Z"));
@@ -435,11 +447,12 @@ mod tests {
 
     #[test]
     fn version_and_hold_receipt_validation() {
-        let held = br#"{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00.123456789Z"}"#;
-        let expired = br#"{"id":"event","status":"expired_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00+00:00"}"#;
-        for status in [StatusCode::OK, StatusCode::CREATED, StatusCode::ACCEPTED] {
+        let held = br#"{"id":"12345678-1234-4234-8234-123456789abc","status":"held_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00.123456789Z"}"#;
+        let expired = br#"{"id":"12345678-1234-4234-8234-123456789abc","status":"expired_for_credits","credit_hold_expires_at":"2026-12-27T00:00:00+00:00"}"#;
+        for status in [StatusCode::OK, StatusCode::CREATED] {
             assert_eq!(decode_event(ApiVersion::V1, status, held), Err(ClientError::InvalidResponse));
         }
+        assert_eq!(decode_event(ApiVersion::V1, StatusCode::ACCEPTED, held), Err(ClientError::Http(202)));
         assert_eq!(decode_event(ApiVersion::V2, StatusCode::CREATED, held), Err(ClientError::InvalidResponse));
         assert_eq!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, expired), Err(ClientError::InvalidResponse));
         assert_eq!(decode_event(ApiVersion::V2, StatusCode::CREATED, expired), Err(ClientError::InvalidResponse));
@@ -447,11 +460,60 @@ mod tests {
         assert!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, held).unwrap().created);
         for deadline in ["bad", "2026-12-27T00:00:00", "2026-02-29T00:00:00Z",
             "2026-12-27T00:00:00+00:99", "2026-12-27T25:00:00Z", "2026-12-27T00:00:00.Z"] {
-            let body = serde_json::to_vec(&json!({"id":"event","status":"held_for_credits","credit_hold_expires_at":deadline})).unwrap();
+            let body = serde_json::to_vec(&json!({"id":"12345678-1234-4234-8234-123456789abc","status":"held_for_credits","credit_hold_expires_at":deadline})).unwrap();
             assert_eq!(decode_event(ApiVersion::V2, StatusCode::ACCEPTED, &body), Err(ClientError::InvalidResponse));
         }
         assert!(valid_hold_deadline("2028-02-29T00:00:00-01:30"));
         assert_eq!(accepted(ApiVersion::V1, StatusCode::TOO_MANY_REQUESTS), Err(ClientError::Http(429)));
+    }
+
+    #[test]
+    fn native_https_wire_compatibility() {
+        let Ok(origin) = std::env::var("HOOKSTRIDE_NATIVE_TEST_ORIGIN") else { return; };
+        let ca_path = std::env::var("HOOKSTRIDE_NATIVE_TEST_CA").expect("fixture CA path");
+        assert!(origin.starts_with("https://127.0.0.1:"));
+        let ca = reqwest::Certificate::from_pem(&std::fs::read(ca_path).unwrap()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for version in [ApiVersion::V1, ApiVersion::V2] {
+                // The exact production builder path sets redirects/retries to never.
+                // Only the private test path adds this isolated synthetic CA.
+                let client = Hookstride::configure_with_builder(
+                    "fixture-key", &origin, (version == ApiVersion::V2).then_some(version),
+                    reqwest::Client::builder().add_root_certificate(ca.clone()).no_proxy(),
+                ).unwrap();
+                let payload = json!({"x":1});
+                let send = |key: &'static str| client.send_event(SendEvent {
+                    endpoint: "fixture", event_type: "compat.test", payload: &payload, idempotency_key: key,
+                });
+                assert!(send("same").await.unwrap().created);
+                assert!(!send("same").await.unwrap().created);
+                assert_eq!(send("rate").await, Err(ClientError::Http(429)));
+                assert_eq!(send("redirect").await, Err(ClientError::Http(307)));
+                if version == ApiVersion::V2 {
+                    let held = send("hold").await.unwrap();
+                    assert!(held.created);
+                    assert_eq!(held.event.status, "held_for_credits");
+                    assert_eq!(held.event.credit_hold_expires_at.as_deref(), Some("2026-12-22T00:00:00Z"));
+                    assert!(!send("hold").await.unwrap().created);
+                    for key in ["bad-id", "bad-status", "bad-deadline"] {
+                        assert_eq!(send(key).await, Err(ClientError::InvalidResponse));
+                    }
+                } else {
+                    assert_eq!(send("hold").await, Err(ClientError::Http(202)));
+                }
+                assert_eq!(send("malformed").await, Err(ClientError::InvalidResponse));
+                let limit = version.payload_limit();
+                let exact = json!("é".repeat((limit - 2) / 2));
+                let oversized = json!("é".repeat((limit - 2) / 2) + "x");
+                assert!(client.send_event(SendEvent {
+                    endpoint: "fixture", event_type: "compat.test", payload: &exact, idempotency_key: "cap",
+                }).await.unwrap().created);
+                assert_eq!(client.send_event(SendEvent {
+                    endpoint: "fixture", event_type: "compat.test", payload: &oversized, idempotency_key: "oversized",
+                }).await, Err(ClientError::InvalidEvent));
+            }
+        });
     }
 
 }

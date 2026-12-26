@@ -63,21 +63,29 @@ func TestSendEvent(t *testing.T) {
 }
 
 func TestNegotiatedCreditHold(t *testing.T) {
-	const receipt = `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`
+	const receipt = `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`
 	for _, tc := range []struct {
 		status         int
 		body           string
 		valid, created bool
 	}{
 		{202, receipt, true, true}, {200, receipt, true, false}, {429, receipt, false, false},
-		{202, `{"id":"event","status":"pending"}`, false, false},
-		{202, `{"id":"event","status":"held_for_credits"}`, false, false},
+		{202, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}`, false, false},
+		{202, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits"}`, false, false},
 		{201, receipt, false, false},
-		{202, `{"id":"event","status":"expired_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`, false, false},
-		{202, `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-02-30T00:00:00Z"}`, false, false},
-		{202, `{"id":"event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00"}`, false, false},
+		{202, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"expired_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`, false, false},
+		{202, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits","credit_hold_expires_at":"2026-02-30T00:00:00Z"}`, false, false},
+		{202, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00"}`, false, false},
+		{201, `{"id":"not-an-event","status":"pending"}`, false, false},
+		{201, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"unknown"}`, false, false},
+		{202, `{"id":"not-an-event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`, false, false},
 	} {
+		var calls atomic.Int32
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.URL.Path != "/api/v2/events/" || r.Header.Get("Idempotency-Key") != "one" {
+				t.Error("wrong v2 route or key")
+			}
 			if r.Header.Get("X-Hookstride-Accept-Held-Events") != "1" {
 				t.Error("missing protocol negotiation")
 			}
@@ -90,6 +98,9 @@ func TestNegotiatedCreditHold(t *testing.T) {
 		}
 		result, err := c.SendEventReceipt(context.Background(), hookstride.EventInput{Endpoint: "dest", EventType: "hold.fixture", IdempotencyKey: "one"})
 		s.Close()
+		if calls.Load() != 1 {
+			t.Fatalf("expected exactly one POST, got %d", calls.Load())
+		}
 		if tc.valid {
 			if err != nil || result.Created != tc.created || result.Event.Status != "held_for_credits" || result.Event.CreditHoldExpiresAt != "2026-12-22T00:00:00Z" {
 				t.Fatalf("invalid held result %+v %v", result, err)
@@ -109,6 +120,7 @@ func TestAPIVersionSelection(t *testing.T) {
 		{"", "", "v1"}, {"https://api-dev.hookstride.com", "", "v2"},
 		{"https://API-DEV.HOOKSTRIDE.COM:443/", "", "v2"},
 		{"https://api-dev.hookstride.com:8443", "", "v1"},
+		{"https://api-dev.hookstride.com:0443", "", "v1"},
 		{"https://fixture.invalid", "v2", "v2"},
 		{"https://api-dev.hookstride.com", "v1", "v1"},
 	} {
@@ -118,7 +130,7 @@ func TestAPIVersionSelection(t *testing.T) {
 			if r.URL.Path != "/api/"+tc.expected+"/events/" || (r.Header.Get("X-Hookstride-Accept-Held-Events") == "1") != (tc.expected == "v2") {
 				t.Fatalf("wrong version path or held header")
 			}
-			return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(`{"id":"fixture","status":"pending"}`)), Header: make(http.Header)}, nil
+			return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(`{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}`)), Header: make(http.Header)}, nil
 		})
 		config := hookstride.Config{APIKey: "fixture", BaseURL: tc.origin, HTTPClient: &http.Client{Transport: transport}}
 		var client *hookstride.Client
@@ -158,7 +170,7 @@ func TestRealTLSVersionPayloadBoundariesAndLegacyHeldRejection(t *testing.T) {
 				t.Error("payload changed")
 			}
 			w.WriteHeader(201)
-			fmt.Fprint(w, `{"id":"fixture","status":"pending"}`)
+			fmt.Fprint(w, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}`)
 		}))
 		client, err := hookstride.NewWithAPIVersion(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()}, version)
 		if err != nil {
@@ -183,7 +195,7 @@ func TestRealTLSVersionPayloadBoundariesAndLegacyHeldRejection(t *testing.T) {
 				t.Error("v1 negotiated held")
 			}
 			w.WriteHeader(code)
-			fmt.Fprint(w, `{"id":"fixture","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`)
+			fmt.Fprint(w, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`)
 		}))
 		client, err := hookstride.New(hookstride.Config{APIKey: "fixture", BaseURL: s.URL, HTTPClient: s.Client()})
 		if err != nil {

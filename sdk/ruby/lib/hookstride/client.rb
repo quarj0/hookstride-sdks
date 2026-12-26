@@ -43,7 +43,8 @@ module Hookstride
       unless api_version.nil? || %w[v1 v2].include?(api_version)
         raise ArgumentError, "api_version must be v1 or v2."
       end
-      @v2 = api_version.nil? ? (@endpoint.hostname.downcase == "api-dev.hookstride.com" && @endpoint.port == 443) : api_version == "v2"
+      authority = base_url.delete_prefix("https://").delete_suffix("/").downcase
+      @v2 = api_version.nil? ? %w[api-dev.hookstride.com api-dev.hookstride.com:443].include?(authority) : api_version == "v2"
       @endpoint.path = @v2 ? "/api/v2/events/" : "/api/v1/events/"
       @api_key = api_key.dup.freeze
       @transport = transport || method(:post)
@@ -90,6 +91,10 @@ module Hookstride
         raise ResponseError, "Hookstride returned an invalid event response."
       end
 
+      if @v2 && (!/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/.match?(event["id"]) ||
+                 !%w[pending delivering delivered failed held_for_credits expired_for_credits].include?(event["status"]))
+        raise ResponseError, "Hookstride returned an invalid event response."
+      end
       held = %w[held_for_credits expired_for_credits].include?(event["status"])
       if (!@v2 && held) || (status == 202 && event["status"] != "held_for_credits") ||
          (held && (status == 201 || !valid_deadline?(event["credit_hold_expires_at"])))
@@ -115,7 +120,7 @@ module Hookstride
     def valid_deadline?(value)
       return false unless value.is_a?(String) && value.bytesize <= 128
 
-      fields = /\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/.match(value)
+      fields = /\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/.match(value)
       return false unless fields
 
       y, m, d, h, min, sec = fields.captures.take(6).map(&:to_i)

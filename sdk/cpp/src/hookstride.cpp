@@ -58,20 +58,16 @@ std::string event_url(const std::string& origin, const std::optional<std::string
     if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, origin.c_str(), 0) != CURLUE_OK) {
         throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     }
-    char* host_raw = nullptr;
-    char* port_raw = nullptr;
-    const auto host_status = curl_url_get(parsed.get(), CURLUPART_HOST, &host_raw, 0);
-    const auto port_status = curl_url_get(parsed.get(), CURLUPART_PORT, &port_raw, CURLU_DEFAULT_PORT);
-    owned<char, curl_free> host(host_raw), port(port_raw);
-    if (host_status != CURLUE_OK || port_status != CURLUE_OK || !host || !port)
-        throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
-    std::string hostname(host.get());
-    std::transform(hostname.begin(), hostname.end(), hostname.begin(), [](unsigned char c) {
+    // Compare the original authority, not libcurl's normalized host. Encoded
+    // spellings and noncanonical ports do not implicitly select API v2.
+    std::string authority(rest);
+    std::transform(authority.begin(), authority.end(), authority.begin(), [](unsigned char c) {
         return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
     });
     if (version && *version != "v1" && *version != "v2")
         throw std::invalid_argument("api_version must be v1 or v2.");
-    v2 = version ? *version == "v2" : hostname == "api-dev.hookstride.com" && std::string_view(port.get()) == "443";
+    v2 = version ? *version == "v2" :
+        authority == "api-dev.hookstride.com" || authority == "api-dev.hookstride.com:443";
     if (curl_url_set(parsed.get(), CURLUPART_PATH, v2 ? "/api/v2/events/" : "/api/v1/events/", 0) != CURLUE_OK)
         throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     char* raw = nullptr;
@@ -83,7 +79,7 @@ std::string event_url(const std::string& origin, const std::optional<std::string
 
 bool valid_deadline(const std::string& value) {
     // RFC3339 date/time with an explicit UTC offset, including fractional seconds.
-    static const std::regex pattern(R"(^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|[+-]([0-9]{2}):([0-9]{2}))$)");
+    static const std::regex pattern(R"(^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))$)");
     std::smatch fields;
     if (value.size() > 128 || !std::regex_match(value, fields, pattern)) return false;
     const int year = std::stoi(fields[1]), month = std::stoi(fields[2]), day = std::stoi(fields[3]);
@@ -222,6 +218,13 @@ event_acceptance client::send_event(const event_request& request) const {
         event["id"].get_ref<const std::string&>().empty() || event["status"].get_ref<const std::string&>().empty())
         throw std::runtime_error("Hookstride returned an invalid event response.");
     const auto status = event["status"].get<std::string>();
+    if (v2_) {
+        static const std::regex uuid(R"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})");
+        if (!std::regex_match(event["id"].get_ref<const std::string&>(), uuid) ||
+            (status != "pending" && status != "delivering" && status != "delivered" &&
+             status != "failed" && status != "held_for_credits" && status != "expired_for_credits"))
+            throw std::runtime_error("Hookstride returned an invalid event response.");
+    }
     const auto held = status == "held_for_credits" || status == "expired_for_credits";
     std::string deadline;
     if (event.contains("credit_hold_expires_at") && event["credit_hold_expires_at"].is_string())

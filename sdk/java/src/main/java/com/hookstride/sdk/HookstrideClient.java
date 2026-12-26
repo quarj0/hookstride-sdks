@@ -32,6 +32,10 @@ public final class HookstrideClient {
     private static final Pattern KEY = Pattern.compile("[!-~]+");
     private static final Pattern IDEMPOTENCY = Pattern.compile("[!-~]{1,255}");
     private static final Pattern EVENT_TYPE = Pattern.compile("[ -~]{1,160}");
+    private static final Pattern EVENT_UUID = Pattern.compile(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    private static final java.util.Set<String> V2_STATES = java.util.Set.of(
+            "pending", "delivering", "delivered", "failed", "held_for_credits", "expired_for_credits");
     private static final Pattern HOLD_DEADLINE = Pattern.compile(
             "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}" +
             "(?:\\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])");
@@ -138,9 +142,12 @@ public final class HookstrideClient {
         try {
             JsonNode event = JSON.readTree(response.body);
             if (event != null && event.isObject() && nonemptyText(event.get("id")) &&
-                    nonemptyText(event.get("status")) && !event.get("id").textValue().isBlank() &&
-                    !event.get("status").textValue().isBlank()) {
+                    nonemptyText(event.get("status"))) {
                 String status = event.get("status").textValue();
+                if (apiVersion.equals("v2") && (!EVENT_UUID.matcher(event.get("id").textValue()).matches()
+                        || !V2_STATES.contains(status))) {
+                    throw new IOException("Hookstride returned an invalid event response.");
+                }
                 boolean held = status.equals("held_for_credits") || status.equals("expired_for_credits");
                 String deadline = nonemptyText(event.get("credit_hold_expires_at"))
                         ? event.get("credit_hold_expires_at").textValue() : null;

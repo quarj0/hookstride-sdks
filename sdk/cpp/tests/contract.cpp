@@ -57,6 +57,9 @@ int main(int argc, char* argv[]) {
     require(legacy.api_version() == "v1", "noncanonical origin defaults to v1");
     require(client("test-api-key").api_version() == "v1", "production defaults to v1");
     require(client("test-api-key", {.base_url = "https://API-DEV.HOOKSTRIDE.COM:443/"}).api_version() == "v2", "canonical development defaults to v2");
+    try {
+        require(client("test-api-key", {.base_url = "https://%61pi-dev.hookstride.com"}).api_version() == "v1", "normalized host spelling must not select v2");
+    } catch (const std::invalid_argument&) {}
     require(client("test-api-key", {.base_url = "https://api-dev.hookstride.com:444"}).api_version() == "v1", "noncanonical port defaults to v1");
     require(client("test-api-key", {.base_url = "https://api-dev.hookstride.com", .api_version = "v1"}).api_version() == "v1", "explicit override");
     require(sdk.api_version() == "v2", "explicit v2");
@@ -69,13 +72,13 @@ int main(int argc, char* argv[]) {
         {{"amount", 250}}, "payment-order-123",
     };
     const auto accepted = sdk.send_event(request);
-    require(accepted.created && accepted.id == "event" && accepted.status == "PENDING", "HTTP 201 contract");
+    require(accepted.created && accepted.id == "58323a05-0abe-4d01-956e-d97f6e0b62bd" && accepted.status == "pending", "HTTP 201 contract");
     const auto repeated = sdk.send_event(request);
     require(!repeated.created && repeated.id == accepted.id, "HTTP 200 idempotent response");
 
     request.idempotency_key = "hold";
     const auto held = sdk.send_event(request);
-    require(held.created && held.id == "held-event" && held.status == "held_for_credits" &&
+    require(held.created && held.id == "8ab23a05-0abe-4d01-956e-d97f6e0b62bd" && held.status == "held_for_credits" &&
             held.credit_hold_expires_at == "2026-12-22T00:00:00Z", "HTTP 202 negotiated hold");
     const auto held_repeat = sdk.send_event(request);
     require(!held_repeat.created && held_repeat.id == held.id, "HTTP 200 held receipt repeat");
@@ -97,7 +100,7 @@ int main(int argc, char* argv[]) {
     request.idempotency_key = "v1-hold";
     try { (void)legacy.send_event(request); require(false, "v1 rejects 202"); }
     catch (const request_error& err) { require(err.http_status() == 202, "v1 202 HTTP error"); }
-    for (const auto* key : {"bad-deadline", "bad-calendar", "no-zone", "new-held", "expired-202", "empty-status"}) {
+    for (const auto* key : {"bad-deadline", "bad-calendar", "no-zone", "long-fraction", "new-held", "expired-202", "empty-status", "bad-id", "bad-status", "numeric-id", "numeric-status"}) {
         request.idempotency_key = key;
         try { (void)sdk.send_event(request); require(false, "reject invalid receipt"); }
         catch (const request_error&) { require(false, "receipt mismatch, not HTTP failure"); }
@@ -107,7 +110,7 @@ int main(int argc, char* argv[]) {
         const auto size = (selected->api_version() == "v2" ? 256u : 64u) * 1024u;
         request.idempotency_key = std::string(selected->api_version()) + "-limit";
         request.payload = std::string(size - 2, 'a');
-        require(selected->send_event(request).status == "PENDING", "exact payload limit accepted");
+        require(selected->send_event(request).status == (selected->api_version() == "v2" ? "pending" : "PENDING"), "exact payload limit accepted");
         request.payload = std::string(size - 1, 'a');
         try { (void)selected->send_event(request); require(false, "reject oversized payload"); }
         catch (const std::invalid_argument&) {}

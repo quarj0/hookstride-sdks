@@ -120,6 +120,8 @@ jobs:
           classpath="target/hookstride-java-0.2.0-rc.1.jar:$(cat target/runtime-classpath)"
           javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/ConsumerSmoke.java
           java -cp "$classpath:target" ConsumerSmoke
+          javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/CompatibilitySmoke.java
+          python3 ../../fixtures/java_rust_https.py java "$classpath:target"
 
   node:
     if: github.repository == 'quarj0/hookstride-sdks'
@@ -301,6 +303,9 @@ jobs:
       - name: Test public SDK and verified request contracts
         working-directory: sdk/rust
         run: cargo test
+      - name: Verify actual Rust HTTPS wire contract using isolated trusted CA
+        working-directory: sdk/rust
+        run: python3 ../../fixtures/java_rust_https.py rust Cargo.toml
       - name: Verify unpublished package
         working-directory: sdk/rust
         run: cargo package --allow-dirty

@@ -65,15 +65,15 @@ class ContractTest {
         var sender = new HookstrideClient("test-key", ORIGIN, "v2", request -> {
             assertEquals("1", request.headers().firstValue("X-Hookstride-Accept-Held-Events").orElseThrow());
             return new HookstrideClient.Response(times.getAndIncrement() == 0 ? 202 : 200,
-                    bytes("{\"id\":\"event\",\"status\":\"held_for_credits\",\"credit_hold_expires_at\":\"2026-12-22T00:00:00Z\"}"));
+                    bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"held_for_credits\",\"credit_hold_expires_at\":\"2026-12-22T00:00:00Z\"}"));
         });
         var payload = HookstrideClient.JSON.createObjectNode();
-        assertEquals(new HookstrideClient.Submission("event", "held_for_credits", true, "2026-12-22T00:00:00Z"),
+        assertEquals(new HookstrideClient.Submission("12345678-1234-4234-8234-123456789abc", "held_for_credits", true, "2026-12-22T00:00:00Z"),
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
-        assertEquals(new HookstrideClient.Submission("event", "held_for_credits", false, "2026-12-22T00:00:00Z"),
+        assertEquals(new HookstrideClient.Submission("12345678-1234-4234-8234-123456789abc", "held_for_credits", false, "2026-12-22T00:00:00Z"),
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
         var malformed = new HookstrideClient("test-key", ORIGIN, "v2",
-                request -> new HookstrideClient.Response(202, bytes("{\"id\":\"event\",\"status\":\"pending\"}")));
+                request -> new HookstrideClient.Response(202, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}")));
         assertThrows(IOException.class, () -> malformed.sendEvent("dest", "order.paid", payload, "one"));
     }
 
@@ -138,20 +138,20 @@ class ContractTest {
                 assertEquals(version.equals("v2"),
                         request.headers().firstValue("X-Hookstride-Accept-Held-Events").isPresent());
                 assertEquals("same-key", request.headers().firstValue("Idempotency-Key").orElseThrow());
-                return new HookstrideClient.Response(201, bytes("{\"id\":\"event\",\"status\":\"PENDING\"}"));
+                return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
             });
             client.sendEvent("dest", "test", payload, "same-key");
         }
         var explicit = new HookstrideClient("test-key", ORIGIN, "v2", request -> {
             assertEquals("/api/v2/events/", request.uri().getPath());
             assertEquals("1", request.headers().firstValue("X-Hookstride-Accept-Held-Events").orElseThrow());
-            return new HookstrideClient.Response(201, bytes("{\"id\":\"event\",\"status\":\"PENDING\"}"));
+            return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
         });
         explicit.sendEvent("dest", "test", payload, "same-key");
         var explicitV1 = new HookstrideClient("test-key", URI.create("https://api-dev.hookstride.com"), "v1", request -> {
             assertEquals("/api/v1/events/", request.uri().getPath());
             assertTrue(request.headers().firstValue("X-Hookstride-Accept-Held-Events").isEmpty());
-            return new HookstrideClient.Response(201, bytes("{\"id\":\"event\",\"status\":\"PENDING\"}"));
+            return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
         });
         explicitV1.sendEvent("dest", "test", payload, "same-key");
         assertThrows(IllegalArgumentException.class, () -> new HookstrideClient("test-key", ORIGIN, "v3"));
@@ -169,7 +169,7 @@ class ContractTest {
                 byte[] body = requestBody(request);
                 assertTrue(body.length > limit);
                 assertEquals(value, HookstrideClient.JSON.readTree(body).get("payload").textValue());
-                return new HookstrideClient.Response(201, bytes("{\"id\":\"event\",\"status\":\"pending\"}"));
+                return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
             });
             client.sendEvent("dest", "test", HookstrideClient.JSON.getNodeFactory().textNode(value), "same-key");
             assertThrows(IllegalArgumentException.class, () -> client.sendEvent(
@@ -182,7 +182,7 @@ class ContractTest {
     void rejectsHeldReceiptsFromV1AndMalformedV2WithoutResubmitting() throws Exception {
         var calls = new AtomicInteger();
         var payload = HookstrideClient.JSON.createObjectNode();
-        String held = "{\"id\":\"event\",\"status\":\"held_for_credits\",\"credit_hold_expires_at\":\"2026-12-27T00:00:00.123456789Z\"}";
+        String held = "{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"held_for_credits\",\"credit_hold_expires_at\":\"2026-12-27T00:00:00.123456789Z\"}";
         String expired = held.replace("held_for_credits", "expired_for_credits");
         for (int code : new int[] {200, 201, 202}) {
             var v1 = new HookstrideClient("test-key", ORIGIN, "v1", request -> {

@@ -18,6 +18,8 @@ import (
 const defaultOrigin = "https://api.hookstride.com"
 const maxResponseBytes = 1 << 20
 
+var eventIDFormat = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 var deadlineFormat = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // Config sets the project's delivery key and optional trusted HTTPS API origin.
@@ -67,7 +69,7 @@ func newClient(config Config, apiVersion string) (*Client, error) {
 	}
 	if apiVersion == "" {
 		apiVersion = "v1"
-		if strings.EqualFold(u.Hostname(), "api-dev.hookstride.com") && (u.Port() == "" || u.Port() == "443") {
+		if strings.EqualFold(u.Host, "api-dev.hookstride.com") || strings.EqualFold(u.Host, "api-dev.hookstride.com:443") {
 			apiVersion = "v2"
 		}
 	}
@@ -195,12 +197,24 @@ func (c *Client) SendEventReceipt(ctx context.Context, input EventInput) (Receip
 		event.ID == "" || event.Status == "" {
 		return ReceiptResult{}, errors.New("hookstride: invalid event response")
 	}
+	if v2 && (!eventIDFormat.MatchString(event.ID) || !validV2Status(event.Status)) {
+		return ReceiptResult{}, errors.New("hookstride: invalid event response")
+	}
 	held := event.Status == "held_for_credits" || event.Status == "expired_for_credits"
 	if (!v2 && held) || (response.StatusCode == http.StatusAccepted && event.Status != "held_for_credits") ||
 		(held && (response.StatusCode == http.StatusCreated || !validDeadline(event.CreditHoldExpiresAt))) {
 		return ReceiptResult{}, errors.New("hookstride: invalid credit-hold response")
 	}
 	return ReceiptResult{Event: event, Created: response.StatusCode == http.StatusCreated || response.StatusCode == http.StatusAccepted}, nil
+}
+
+func validV2Status(status string) bool {
+	switch status {
+	case "pending", "delivering", "delivered", "failed", "held_for_credits", "expired_for_credits":
+		return true
+	default:
+		return false
+	}
 }
 
 func validDeadline(value string) bool {

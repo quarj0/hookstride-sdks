@@ -43,6 +43,13 @@ class HookstrideError(Exception):
 
 _MAX_RESPONSE_BYTES = 1 << 20
 _HOLD_STATES = {"held_for_credits", "expired_for_credits"}
+_V2_STATES = {"pending", "delivering", "delivered", "failed"} | _HOLD_STATES
+_EVENT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+
+
+def _reject_constant(_: str) -> None:
+    raise ValueError("Nonfinite JSON constant.")
+
 _DEADLINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 
 
@@ -76,7 +83,7 @@ class Hookstride:
         self._port = url.port
         self._timeout = timeout
         if api_version is None:
-            api_version = "v2" if self._host.lower() == "api-dev.hookstride.com" and self._port in (None, 443) else "v1"
+            api_version = "v2" if url.netloc.lower() in ("api-dev.hookstride.com", "api-dev.hookstride.com:443") else "v1"
         if api_version not in ("v1", "v2"):
             raise ValueError("api_version must be v1 or v2.")
         self._api_version = api_version
@@ -120,12 +127,14 @@ class Hookstride:
             if len(raw) > _MAX_RESPONSE_BYTES:
                 raise ValueError("Hookstride returned an oversized event response.")
             try:
-                event = json.loads(raw)
+                event = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant) if v2 else json.loads(raw)
             except (ValueError, RecursionError):
                 raise ValueError("Hookstride returned an invalid event response.") from None
             if (not isinstance(event, dict) or not isinstance(event.get("id"), str)
                     or not event["id"] or not isinstance(event.get("status"), str)
                     or not event["status"]):
+                raise ValueError("Hookstride returned an invalid event response.")
+            if v2 and (_EVENT_ID.fullmatch(event["id"]) is None or event["status"] not in _V2_STATES):
                 raise ValueError("Hookstride returned an invalid event response.")
             hold_status = event["status"] in _HOLD_STATES
             if ((not v2 and hold_status)

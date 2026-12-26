@@ -45,9 +45,9 @@ final class Client
         if ($apiVersion !== null && !in_array($apiVersion, ['v1', 'v2'], true)) {
             throw new InvalidArgumentException('apiVersion must be v1 or v2.');
         }
-        $origin = parse_url($baseUrl);
+        $authority = strtolower(rtrim(substr($baseUrl, 8), '/'));
         $this->v2 = $apiVersion === null
-            ? strtolower($origin['host']) === 'api-dev.hookstride.com' && ($origin['port'] ?? 443) === 443
+            ? in_array($authority, ['api-dev.hookstride.com', 'api-dev.hookstride.com:443'], true)
             : $apiVersion === 'v2';
         $this->eventsUrl = rtrim($baseUrl, '/') . ($this->v2 ? '/api/v2/events/' : '/api/v1/events/');
         $this->transport = $transport === null
@@ -101,17 +101,24 @@ final class Client
             throw new RuntimeException('Hookstride event response is too large.');
         }
         try {
+            // The preserving decoder can convert an enormous JSON number to a
+            // PHP string. Check receipt field types against the plain decode first.
+            $typedEvent = json_decode($response, false, 512, JSON_THROW_ON_ERROR);
             $event = json_decode($response, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
         } catch (JsonException) {
             throw new RuntimeException('Hookstride returned an invalid event response.');
         }
-        if (!$event instanceof stdClass || !is_string($event->id ?? null) || $event->id === ''
-            || !is_string($event->status ?? null) || $event->status === '') {
+        if (!$typedEvent instanceof stdClass || !is_string($typedEvent->id ?? null) || $typedEvent->id === ''
+            || !is_string($typedEvent->status ?? null) || $typedEvent->status === '') {
+            throw new RuntimeException('Hookstride returned an invalid event response.');
+        }
+        if ($this->v2 && (!preg_match('/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/D', $event->id)
+            || !in_array($event->status, ['pending', 'delivering', 'delivered', 'failed', 'held_for_credits', 'expired_for_credits'], true))) {
             throw new RuntimeException('Hookstride returned an invalid event response.');
         }
         $held = in_array($event->status, ['held_for_credits', 'expired_for_credits'], true);
         if ((!$this->v2 && $held) || ($status === 202 && $event->status !== 'held_for_credits')
-            || ($held && ($status === 201 || !self::validDeadline($event->credit_hold_expires_at ?? null)))) {
+            || ($held && ($status === 201 || !self::validDeadline($typedEvent->credit_hold_expires_at ?? null)))) {
             throw new RuntimeException('Hookstride returned an invalid credit-hold response.');
         }
         return ['event' => get_object_vars($event), 'created' => $status === 201 || $status === 202];
@@ -120,7 +127,7 @@ final class Client
     private static function validDeadline(mixed $value): bool
     {
         return is_string($value) && strlen($value) <= 128
-            && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/D', $value, $m)
+            && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/D', $value, $m)
             && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
             && (int) $m[4] < 24 && (int) $m[5] < 60 && (int) $m[6] < 60
             && ($m[7] === 'Z' || ((int) $m[8] < 24 && (int) $m[9] < 60));

@@ -27,7 +27,7 @@ The tagged v0.1.0 targets API v1. The dual-version v0.2.0 candidate is not a reg
 
 ## Send and receive events
 
-- Use a project delivery API key on your backend to submit events. Reuse the same API origin, version, idempotency key and event data after an uncertain submission. There is no automatic fallback or resubmission. API v1 payloads are capped at 64 KiB and v2 at 256 KiB; v2 alone negotiates held receipts. An accepted event ID is not confirmation of delivery.
+- Use a project delivery API key on your backend to submit events. Reuse the same API origin, version, idempotency key and event data after an uncertain submission. There is no automatic fallback or resubmission. API v1 payloads are capped at 64 KiB and v2 at 256 KiB; v2 alone negotiates held receipts. A v2 acceptance must contain a UUID event ID and a recognized state; malformed receipts are not treated as success. An accepted event ID is not confirmation of delivery.
 - Use the destination signing secret on your receiver. Verify the original request bytes before decoding JSON. Deduplicate deliveries using an event ID authenticated by the signed body.
 - For browser applications, call your own backend instead of putting a Hookstride API key in browser code.
 

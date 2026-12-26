@@ -43,6 +43,13 @@ for version in ("v1", "v2"):
         raise AssertionError("accepted malformed receipt")
     except ValueError:
         pass
+    if version == "v2":
+        for key in ("not_uuid", "unknown_state"):
+            try:
+                send(key)
+                raise AssertionError("accepted invalid v2 receipt")
+            except ValueError:
+                pass
     cap = 64 * 1024 if version == "v1" else 256 * 1024
     assert send("cap", "é" * ((cap - 2) // 2)).created
     try:
@@ -74,6 +81,10 @@ for (const apiVersion of ["v1", "v2"]) {
     await assert.rejects(send("hold"), e => e instanceof HookstrideError && e.status === 202);
   }
   await assert.rejects(send("malformed"), TypeError);
+  if (apiVersion === "v2") {
+    await assert.rejects(send("not_uuid"), TypeError);
+    await assert.rejects(send("unknown_state"), TypeError);
+  }
   const cap = (apiVersion === "v1" ? 64 : 256) * 1024;
   assert.equal((await send("cap","é".repeat((cap-2)/2))).created,true);
   await assert.rejects(send("oversized","é".repeat((cap-2)/2)+"x"), TypeError);
@@ -85,7 +96,7 @@ def main():
     runtime = sys.argv[1]
     seen = []
     failures = []
-    held_receipt = {"id": "fixture-held", "status": "held_for_credits",
+    held_receipt = {"id": "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", "status": "held_for_credits",
                     "credit_hold_expires_at": "2026-12-22T00:00:00Z"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -101,10 +112,10 @@ def main():
                 key = self.headers.get("Idempotency-Key")
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 assert body["endpoint"] == "fixture" and body["event_type"] == "compat.test"
-                assert key in ("same", "rate", "redirect", "hold", "malformed", "cap")
+                assert key in ("same", "rate", "redirect", "hold", "malformed", "cap", "not_uuid", "unknown_state")
                 old = (version, key) in seen
                 seen.append((version, key))
-                response = {"id": "fixture-accepted", "status": "pending"}
+                response = {"id": "a328550e-48eb-4116-8cf4-09dfafd2657d", "status": "pending"}
                 code = 200 if old else 201
                 if key == "rate":
                     code = 429
@@ -116,6 +127,12 @@ def main():
                 elif key == "malformed":
                     code = 200
                     response = {"id": "", "status": "pending"}
+                elif key in ("not_uuid", "unknown_state"):
+                    code = 200
+                    if key == "not_uuid":
+                        response["id"] = "not-an-event"
+                    else:
+                        response["status"] = "unknown"
                 elif key == "cap":
                     cap = (64 if version == "v1" else 256) * 1024
                     assert len(json.dumps(body["payload"], ensure_ascii=False).encode()) == cap
@@ -164,7 +181,7 @@ def main():
             server.server_close()
             thread.join(2)
         expected = [("v1", x) for x in ("same", "same", "rate", "redirect", "hold", "malformed", "cap")]
-        expected += [("v2", x) for x in ("same", "same", "rate", "redirect", "hold", "hold", "malformed", "cap")]
+        expected += [("v2", x) for x in ("same", "same", "rate", "redirect", "hold", "hold", "malformed", "not_uuid", "unknown_state", "cap")]
         assert not failures, failures
         assert seen == expected, seen
         print(f"{runtime}: verified {len(seen)} exact real TLS POSTs; no fallback, redirect or implicit resend")

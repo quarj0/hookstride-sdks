@@ -28,29 +28,34 @@ def main() -> None:
                 code = 409
             elif key == "capacity":
                 code = 429
-            elif key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "expired-202"):
+            elif key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "long-fraction", "expired-202"):
                 code = 202
-            elif key in ("new-held", "empty-status", "v1-accepted", "v1-limit", "v2-limit"):
+            elif key in ("new-held", "empty-status", "bad-id", "bad-status", "numeric-id", "numeric-status", "v1-accepted", "v1-limit", "v2-limit"):
                 code = 201
             elif key == "redirect":
                 code = 302
             else:
                 code = 201 if len(records) == 1 else 200
             if key == "hold":
-                response = (b'{"id":"held-event","status":"held_for_credits",'
+                response = (b'{"id":"8ab23a05-0abe-4d01-956e-d97f6e0b62bd","status":"held_for_credits",'
                             b'"credit_hold_expires_at":"2026-12-22T00:00:00Z"}')
             else:
                 response = (
-                    b'{"id":"event","status":"PENDING"}'
+                    (b'{"id":"event","status":"PENDING"}' if self.path.startswith("/api/v1/") else
+                     b'{"id":"58323a05-0abe-4d01-956e-d97f6e0b62bd","status":"pending"}')
                     if code in (200, 201) else b"private response"
                 )
-            if key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "new-held", "expired-202", "empty-status"):
+            if key in ("v1-hold", "bad-deadline", "bad-calendar", "no-zone", "long-fraction", "new-held", "expired-202", "empty-status"):
                 status = "expired_for_credits" if key == "expired-202" else "held_for_credits"
                 if key == "empty-status":
                     status = ""
                 deadline = {"bad-deadline": "tomorrow", "bad-calendar": "2026-02-30T00:00:00Z",
-                            "no-zone": "2026-12-22T00:00:00"}.get(key, "2026-12-22T00:00:00Z")
-                response = json.dumps({"id": "held", "status": status, "credit_hold_expires_at": deadline}).encode()
+                            "no-zone": "2026-12-22T00:00:00", "long-fraction": "2026-12-22T00:00:00.1234567890Z"}.get(key, "2026-12-22T00:00:00Z")
+                response = json.dumps({"id": "8ab23a05-0abe-4d01-956e-d97f6e0b62bd", "status": status, "credit_hold_expires_at": deadline}).encode()
+            if key in ("bad-id", "bad-status", "numeric-id", "numeric-status"):
+                bad_id = "bad" if key == "bad-id" else 9223372036854775808 if key == "numeric-id" else "58323a05-0abe-4d01-956e-d97f6e0b62bd"
+                bad_status = "PENDING" if key == "bad-status" else 9223372036854775808 if key == "numeric-status" else "pending"
+                response = json.dumps({"id": bad_id, "status": bad_status}).encode()
             self.send_response(code)
             if code == 302:
                 self.send_header("Location", "/must-not-follow")
@@ -106,7 +111,8 @@ def main() -> None:
         for key in ("v1-accepted", "v1-hold")
     ] + [
         ("/api/v2/events/", "Bearer test-api-key", key, "application/json", "1", expected)
-        for key in ("bad-deadline", "bad-calendar", "no-zone", "new-held", "expired-202", "empty-status")
+        for key in ("bad-deadline", "bad-calendar", "no-zone", "long-fraction", "new-held", "expired-202", "empty-status",
+                    "bad-id", "bad-status", "numeric-id", "numeric-status")
     ] + [
         (f"/api/{version}/events/", "Bearer test-api-key", f"{version}-limit", "application/json",
          flag, {**expected, "payload": "a" * (size - 2)})
