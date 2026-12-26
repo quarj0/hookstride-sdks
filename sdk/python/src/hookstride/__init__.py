@@ -83,7 +83,7 @@ class Hookstride:
         self._port = url.port
         self._timeout = timeout
         if api_version is None:
-            api_version = "v2" if url.netloc.lower() in ("api-dev.hookstride.com", "api-dev.hookstride.com:443") else "v1"
+            api_version = "v2" if url.netloc.lower() in ("api.hookstride.com", "api.hookstride.com:443", "api-dev.hookstride.com", "api-dev.hookstride.com:443") else "v1"
         if api_version not in ("v1", "v2"):
             raise ValueError("api_version must be v1 or v2.")
         self._api_version = api_version

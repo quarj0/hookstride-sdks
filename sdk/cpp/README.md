@@ -72,9 +72,9 @@ Verification uses HMAC-SHA256 over `timestamp + "." + raw_body` and accepts at m
 
 ### API version compatibility
 
-Production and other trusted HTTPS origins default to API v1 (64 KiB serialized
-JSON payload maximum). The canonical development HTTPS origin defaults to API v2
-(256 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
+The candidate defaults to API v2 (256 KiB serialized JSON payload maximum)
+for canonical production and development. Other trusted HTTPS origins default
+to API v1 (64 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
 there is no automatic fallback or retry. For example, `hookstride::client_options{.base_url = "https://api-dev.hookstride.com", .api_version = "v2"}`.
 Use credentials for the selected environment. Production v2 availability must be
 confirmed independently; SDK compatibility does not activate it.

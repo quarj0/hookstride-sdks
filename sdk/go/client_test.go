@@ -118,7 +118,9 @@ func (f versionTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 func TestAPIVersionSelection(t *testing.T) {
 	for _, tc := range []struct{ origin, explicit, expected string }{
-		{"", "", "v1"}, {"https://api-dev.hookstride.com", "", "v2"},
+		{"", "", "v2"}, {"https://api.hookstride.com", "v1", "v1"},
+		{"https://API.HOOKSTRIDE.COM:443/", "", "v2"}, {"https://api.hookstride.com:8443", "", "v1"},
+		{"https://api.hookstride.com:0443", "", "v1"}, {"https://api-dev.hookstride.com", "", "v2"},
 		{"https://API-DEV.HOOKSTRIDE.COM:443/", "", "v2"},
 		{"https://api-dev.hookstride.com:8443", "", "v1"},
 		{"https://api-dev.hookstride.com:0443", "", "v1"},

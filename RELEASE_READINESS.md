@@ -1,6 +1,6 @@
 # SDK distribution candidate
 
-This is a **non-publishing** release candidate for API v1 and v2 with production-compatible defaults. The JavaScript package includes TypeScript declarations; do not maintain duplicate JS and TS SDKs. Existing permanent Go tags are unchanged. The CLI is a separate distribution. Production defaults to v1; the canonical development origin defaults to v2. Custom origins default to v1 unless the caller explicitly selects a version.
+This is a **non-publishing** release candidate for API v1 and v2 with production-compatible defaults. The JavaScript package includes TypeScript declarations; do not maintain duplicate JS and TS SDKs. Existing permanent Go tags are unchanged. The CLI is a separate distribution. This source-only candidate changes canonical production and development defaults to API v2. Do not merge or publish it until production v2 is independently verified. Other trusted origins still default to v1 unless the caller explicitly selects a version. Existing Go v0.1.0 publication is unchanged; earlier default-v1 0.2.0 artifacts must be superseded by a fresh exact-main build and review.
 
 | SDK | Planned public package or source | Installation after release |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go
 ## Required gates
 
 1. Review the combined dual-version candidate against main; do not merge the earlier v2-only drafts separately into production-facing main. Publish no package or tag until the actual release artifact and namespace are independently approved. Do not overwrite, delete or republish old tags.
-2. Verify actual production v1 health and authorized disposable-receiver acceptance plus development v2 behavior; production v2 availability is not assumed for this dual-version release. Verify 201/200 idempotency, v1 rejection of negotiated holds, v2 canonical UUID and known-state receipt validation, v2 202 held receipt and deadline, non-acceptance on 429, signature authentication, and safe retry behavior. No real customer data or secrets in logs. Any v2-only release must wait for actual production v2 commissioning.
+2. Verify actual production v2 commissioning, health and authorized disposable-receiver acceptance using the unconfigured canonical production default, plus the canonical development v2 default. Retain explicit v1 compatibility proof in isolated fixtures even after live v1 retirement; do not invent a live v1 result. Verify 201/200 idempotency, v1 rejection of negotiated holds, v2 canonical UUID and known-state receipt validation, v2 202 held receipt and deadline, non-acceptance on 429, signature authentication, and safe retry behavior. No real customer data or secrets in logs. No production-default-v2 release may proceed before actual production v2 commissioning.
 3. Confirm registry names/namespace ownership and repository authorization. Configure narrowly scoped trusted publishers or interactive release with 2FA; PyPI pending trusted publisher, npm stage/review with provenance if available. Packagist needs an authorized account; Maven Central namespace requires verification and signed archives; crates.io and RubyGems require authorized maintainers. Never commit tokens or grant broad registry access.
 4. On GitHub-hosted runners, validate all eight languages from the exact release SHA, including certificate-verified real HTTPS, no redirect/fallback/duplicate POST, and exact-version independent package consumers. Build wheel/source, npm tarball, Go module, Composer package, Maven JAR/sources/javadoc, Rust crate, gem, and CMake install consumer. Inspect package contents for licenses, proper import names and no credentials/test-only artifacts. Use immutable version tags and artifact checksums.
 5. After explicit owner authorization, prioritize Python and Node (one JS + TS package) and Go, then PHP/Java/Rust/Ruby and C++ when individual registry/consumer gates pass. The owner-only priority workflow below defaults to validation only; keep other package-specific safety flags and RC metadata until their exact reviewed stable release and registry authority are verified. Install the exact published versions from public registries in clean environments, validate the package integrity and public import examples, then update the public docs and announce only verified releases. No automatic promotion of a draft or prerelease.
@@ -53,9 +53,11 @@ gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main
 
 Inspect the successful run, actor, exact main SHA, downloadable package bundle,
 manifest and package contents. Before any registry write, obtain the owner's
-explicit approval of the release and verify production v1 and development v2
-event acceptance with authorized disposable credentials and receiver.
-Production v2 is not required for this backwards-compatible release.
+explicit approval of the release and verify production v2 and development v2
+**default** event acceptance with authorized disposable credentials and receiver.
+The earlier default-v1 candidate/wheel and live v1 or explicit-v2-only witness
+cannot establish the new production default. A fresh owner validation build
+and receipt at the newly reviewed SHA are mandatory.
 
 For the release-specific run, the owner creates a **published immutable stable GitHub
 release** (enable native immutable releases first), with tag `sdk-v0.2.0` targeting the exact reviewed SDK main SHA
@@ -64,20 +66,29 @@ will require the tag's peeled commit to equal exact main dispatch commit and
 check the release author and verify current remote main/tag immediately before
 registry writes. Before publishing that immutable release, review the exact
 successful **main** SDK validation run (all 12 jobs), code reviews and a
-sanitized live test receipt from authorized production v1 and dev v2 disposable
-acceptance. Attach the reviewed, secret-free `live-acceptance-evidence.json`
+sanitized live test receipt from authorized production v2 and dev v2 disposable
+default acceptance. The helper must pin the newly reviewed exact wheel and main
+SHA, with no production version override for default proof. Attach the reviewed, secret-free `live-acceptance-evidence.json`
 (up to 64 KiB; no customer identifiers, credentials or payloads) to that release
 while still draft, then publish it immutably. The release body must contain
-exactly one owner-approved line:
+exactly one owner-approved line of each type:
 
 ```text
+Hookstride-Production-API-Version: v2
+Hookstride-SDK-Default-API-Version: v2
 Hookstride-Release-Evidence: <exact-40-hex-main-SHA> <successful-main-SDK-validation-run-ID> <SHA256-of-reviewed-live-receipt>
 ```
 
 The workflow verifies the run and all named jobs via the GitHub API and binds
-that exact evidence digest to the immutable release asset metadata. It cannot verify live
-receipt contents from its hash alone; the owner must inspect and approve the
-actual evidence and code review before creating the release. Do not invent a
+that exact evidence digest to the immutable release asset metadata and downloads
+the bounded asset bytes to verify the hash and strict receipt identity and both
+canonical v2 acceptance results. It checks that the exact rebuilt wheel hash
+matches the owner-tested wheel before any registry action, and rechecks it after
+native registry approval. The owner must still inspect and approve the actual
+default-v2 evidence and code review before creating the release. The
+release workflow separately rechecks fresh unauthenticated fixed production
+and development v2 health (HTTP 200 with the verified HTTPS Go runtime marker
+and v2 body); health alone is never acceptance evidence. Do not invent a
 receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
 upload and does not publish the Go submodule tag.
 

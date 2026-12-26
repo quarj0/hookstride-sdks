@@ -55,7 +55,11 @@ int main(int argc, char* argv[]) {
     client sdk("test-api-key", {.base_url = origin, .ca_bundle = argv[2], .api_version = "v2"});
     client legacy("test-api-key", {.base_url = origin, .ca_bundle = argv[2]});
     require(legacy.api_version() == "v1", "noncanonical origin defaults to v1");
-    require(client("test-api-key").api_version() == "v1", "production defaults to v1");
+    require(client("test-api-key").api_version() == "v2", "canonical production defaults to v2");
+    require(client("test-api-key", {.base_url = "https://API.HOOKSTRIDE.COM:443/"}).api_version() == "v2", "canonical production default port");
+    require(client("test-api-key", {.base_url = "https://api.hookstride.com:00443"}).api_version() == "v1", "noncanonical production port");
+    require(client("test-api-key", {.base_url = "https://api.hookstride.com:8443"}).api_version() == "v1", "custom production port");
+    require(client("test-api-key", {.api_version = "v1"}).api_version() == "v1", "explicit production v1");
     require(client("test-api-key", {.base_url = "https://API-DEV.HOOKSTRIDE.COM:443/"}).api_version() == "v2", "canonical development defaults to v2");
     try {
         require(client("test-api-key", {.base_url = "https://%61pi-dev.hookstride.com"}).api_version() == "v1", "normalized host spelling must not select v2");

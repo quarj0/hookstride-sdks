@@ -1,4 +1,7 @@
 import importlib.util
+import hashlib
+import json
+import tempfile
 import pathlib
 import unittest
 from unittest.mock import patch
@@ -78,11 +81,12 @@ class ReleaseGuards(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     guard.owner_context()
 
+    @patch.object(guard, "validate_live_v2_health")
     @patch.object(guard, "validate_release_evidence")
     @patch.object(guard, "live_ref_commit", return_value="a"*40)
     @patch.object(guard, "git", return_value="a"*40)
     @patch.object(guard, "get_json")
-    def test_release_must_be_immutable_stable_published_owner_exact_tag(self, get_json, git, live, evidence):
+    def test_release_must_be_immutable_stable_published_owner_exact_tag(self, get_json, git, live, evidence, health):
         good = {"tag_name": guard.RELEASE_TAG, "draft": False, "prerelease": False,
                 "immutable": True, "published_at": "2026-12-26", "author": {"login": "quarj0"}}
         get_json.return_value = good
@@ -102,6 +106,22 @@ class ReleaseGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.validate_release_tag(guard.RELEASE_TAG, "b"*40)
 
+    @patch.object(guard.urllib.request, "build_opener")
+    def test_live_v2_health_requires_canonical_go_marker_and_exact_v2_receipt(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        response.geturl.side_effect = ["https://api.hookstride.com/api/v2/health/", "https://api-dev.hookstride.com/api/v2/health/"]
+        response.headers = {"X-Hookstride-Data-Plane": "go"}
+        response.read.return_value = b'{"status":"ok","runtime":"go","api_version":"v2"}'
+        guard.validate_live_v2_health()
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        for marker, body in (("other", response.read.return_value), ("go", b'{"status":"ok","runtime":"go","api_version":"v1"}')):
+            response.geturl.side_effect = None
+            response.geturl.return_value = "https://api.hookstride.com/api/v2/health/"
+            response.headers = {"X-Hookstride-Data-Plane": marker}
+            response.read.return_value = body
+            with self.assertRaises(RuntimeError): guard.validate_live_v2_health()
+
     @patch.object(guard, "get_json")
     def test_live_tag_peels_annotated_object_and_rejects_drift_or_cycle(self, get_json):
         ref = "tags/" + guard.RELEASE_TAG
@@ -116,11 +136,13 @@ class ReleaseGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.live_ref_commit(ref)
 
+    @patch.object(guard, "download_evidence_asset")
     @patch.object(guard, "get_json")
-    def test_evidence_pins_exact_main_success_and_all_jobs(self, get_json):
+    def test_evidence_pins_exact_main_success_and_all_jobs(self, get_json, download):
         sha = "a"*40
-        release = {"body": f"Hookstride-Release-Evidence: {sha} 123 {'b'*64}",
+        release = {"body": f"Hookstride-Production-API-Version: v2\nHookstride-SDK-Default-API-Version: v2\nHookstride-Release-Evidence: {sha} 123 {'b'*64}",
                    "assets": [{"name": "live-acceptance-evidence.json", "state": "uploaded", "digest": "sha256:" + "b"*64, "size": 500}]}
+        download.return_value = self.receipt(sha)
         run = {"head_sha": sha, "head_branch": "main", "path": ".github/workflows/sdk-validation.yml",
                "event": "push", "status": "completed", "conclusion": "success", "repository": {"full_name": guard.REPO}}
         jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in guard.VALIDATION_JOBS]
@@ -136,9 +158,92 @@ class ReleaseGuards(unittest.TestCase):
         get_json.side_effect = [run, {"total_count": len(jobs), "jobs": jobs[:-1] + [jobs[-1] | {"conclusion": "skipped"}]}]
         with self.assertRaises(RuntimeError):
             guard.validate_release_evidence(release, sha)
-        for wrong in (release | {"body": ""}, release | {"body": release["body"] + "\n" + release["body"]}, release | {"body": release["body"].replace("b"*64, "0"*64)}, release | {"assets": []}):
+        for wrong in (release | {"body": ""}, release | {"body": release["body"] + "\n" + release["body"]}, release | {"body": release["body"].replace("b"*64, "0"*64)}, release | {"assets": []}, release | {"body": release["body"].replace("Hookstride-Production-API-Version: v2", "Hookstride-Production-API-Version: v1")}, release | {"body": release["body"].replace("Hookstride-SDK-Default-API-Version: v2\n", "")}):
             with self.assertRaises(RuntimeError):
                 guard.validate_release_evidence(wrong, sha)
+
+    @staticmethod
+    def receipt(sha):
+        ts = "2026-12-26T14:00:00+00:00"
+        results = [{"environment": env, "api_origin": origin, "api_version": "v2",
+                    "initial_http_status": 201, "duplicate_http_status": 200,
+                    "initial_state": "pending", "duplicate_state": "delivered",
+                    "same_event_id": True, "same_idempotency_key_and_data": True,
+                    "event_id_sha256": "e"*64, "https_posts_observed": 2,
+                    "tls_protocols": ["TLSv1.3"], "started_at": ts, "finished_at": ts,
+                    "signed_receiver_proof": None}
+                   for env, origin in (("production", "https://api.hookstride.com"),
+                                       ("development", "https://api-dev.hookstride.com"))]
+        return {"schema": "hookstride-sdk-live-acceptance-v2", "sdk_commit": sha,
+                "sdk_version": guard.VERSION, "sdk_wheel_sha256": "c"*64, "sdk_validation_run": 123,
+                "owner_validation_run": 456, "generated_at": ts, "results": results,
+                "no_automatic_retries": True, "no_replay": True, "production_api_version": "v2",
+                "sdk_default_production_api_version": "v2", "production_witness_matches_sdk_default": True,
+                "production_default_invocation": True}
+
+    def test_exact_receipt_rejects_prior_version_and_explicit_v2_compatibility_witness(self):
+        good = self.receipt("a"*40)
+        self.assertEqual(guard.validate_receipt_content(good, "a"*40, "123"), "c"*64)
+        for key, value in (("sdk_commit", "b"*40), ("sdk_version", "0.1.0"),
+                           ("sdk_validation_run", 456), ("sdk_default_production_api_version", "v1"),
+                           ("production_api_version", "v1"), ("production_witness_matches_sdk_default", False),
+                           ("production_default_invocation", False), ("schema", "hookstride-sdk-live-acceptance-v1"),
+                           ("sdk_wheel_sha256", "0"*64), ("no_automatic_retries", False)):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                guard.validate_receipt_content(good | {key: value}, "a"*40, "123")
+        for key, value in (("api_origin", "https://other.invalid"), ("api_version", "v1"),
+                           ("https_posts_observed", 3), ("same_event_id", False),
+                           ("initial_http_status", 202), ("secret", "not permitted")):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                guard.validate_receipt_content(good | {"results": [good["results"][0] | {key: value}, good["results"][1]]}, "a"*40, "123")
+
+    @patch.object(guard.urllib.request, "build_opener")
+    def test_download_actual_immutable_bytes_not_metadata_only(self, opener):
+        data = json.dumps(self.receipt("a"*40)).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        asset = {"id": 42, "size": len(data)}
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = data
+        with patch.dict(guard.os.environ, {"GH_TOKEN": "fixture"}):
+            self.assertEqual(guard.download_evidence_asset(asset, digest)["sdk_commit"], "a"*40)
+            with self.assertRaises(RuntimeError):
+                guard.download_evidence_asset(asset, "b"*64)
+            response.read.return_value = data + b" "
+            with self.assertRaises(RuntimeError):
+                guard.download_evidence_asset(asset, digest)
+
+    @patch.object(guard.urllib.request, "build_opener")
+    def test_redirect_signed_allowlist_never_forwards_github_token(self, opener):
+        data = json.dumps(self.receipt("a"*40)).encode()
+        asset = {"id": 42, "size": len(data)}
+        response = opener.return_value.open.return_value
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.read.return_value = data
+        for host in ("release-assets.githubusercontent.com", "evil.invalid"):
+            redirect = guard.urllib.error.HTTPError("https://api.github.com/", 302, "", {"Location": f"https://{host}/github-production-release-asset-123/synthetic?sig=fake"}, None)
+            opener.return_value.open.reset_mock()
+            opener.return_value.open.side_effect = [redirect, response]
+            with patch.dict(guard.os.environ, {"GH_TOKEN": "fixture"}):
+                if host == "evil.invalid":
+                    with self.assertRaises(RuntimeError):
+                        guard.download_evidence_asset(asset, hashlib.sha256(data).hexdigest())
+                    self.assertEqual(opener.return_value.open.call_count, 1)
+                else:
+                    guard.download_evidence_asset(asset, hashlib.sha256(data).hexdigest())
+                    self.assertIsNone(opener.return_value.open.call_args.args[0].get_header("Authorization"))
+
+    def test_exact_built_wheel_must_match_owner_tested_bytes(self):
+        with tempfile.TemporaryDirectory() as t:
+            folder = pathlib.Path(t) / "python"
+            folder.mkdir()
+            wheel = folder / f"hookstride-{guard.VERSION}-py3-none-any.whl"
+            wheel.write_bytes(b"fixture")
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            guard.validate_witness_wheel(t, digest)
+            wheel.write_bytes(b"replacement")
+            with self.assertRaises(RuntimeError):
+                guard.validate_witness_wheel(t, digest)
 
 
 class WorkflowReleaseGates(unittest.TestCase):

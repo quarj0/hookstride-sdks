@@ -39,23 +39,23 @@ class ContractTest {
     void sendsDocumentedRequestAndDistinguishesNewAndExistingEvent() throws Exception {
         var times = new AtomicInteger();
         var sender = new HookstrideClient("test-key", ORIGIN, request -> {
-            assertEquals("https://api.hookstride.com/api/v1/events/", request.uri().toString());
+            assertEquals("https://api.hookstride.com/api/v2/events/", request.uri().toString());
             assertEquals("POST", request.method());
             assertEquals(Duration.ofSeconds(15), request.timeout().orElseThrow());
             assertEquals("Bearer test-key", request.headers().firstValue("Authorization").orElseThrow());
             assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
             assertEquals("order-123", request.headers().firstValue("Idempotency-Key").orElseThrow());
-            assertTrue(request.headers().firstValue("X-Hookstride-Accept-Held-Events").isEmpty());
+            assertEquals("1", request.headers().firstValue("X-Hookstride-Accept-Held-Events").orElseThrow());
             assertEquals(HookstrideClient.JSON.readTree(
                     "{\"endpoint\":\"dest\",\"event_type\":\"order.paid\",\"payload\":{\"amount\":250}}"),
                     HookstrideClient.JSON.readTree(requestBody(request)));
             return new HookstrideClient.Response(times.getAndIncrement() == 0 ? 201 : 200,
-                    bytes("{\"id\":\"event\",\"status\":\"PENDING\"}"));
+                    bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
         });
         var payload = HookstrideClient.JSON.createObjectNode().put("amount", 250);
-        assertEquals(new HookstrideClient.Submission("event", "PENDING", true),
+        assertEquals(new HookstrideClient.Submission("12345678-1234-4234-8234-123456789abc", "pending", true),
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
-        assertEquals(new HookstrideClient.Submission("event", "PENDING", false),
+        assertEquals(new HookstrideClient.Submission("12345678-1234-4234-8234-123456789abc", "pending", false),
                 sender.sendEvent("dest", "order.paid", payload, "order-123"));
     }
 
@@ -122,7 +122,10 @@ class ContractTest {
     @Test
     void versionDefaultsAndExplicitOverridesDoNotSwitchOrigins() throws Exception {
         String[][] cases = {
-                {"https://api.hookstride.com", "v1"},
+                {"https://api.hookstride.com", "v2"},
+                {"https://API.HOOKSTRIDE.COM:443/", "v2"},
+                {"https://api.hookstride.com:0443", "v1"},
+                {"https://api.hookstride.com:8443", "v1"},
                 {"https://api-dev.hookstride.com", "v2"},
                 {"https://API-DEV.HOOKSTRIDE.COM:443/", "v2"},
                 {"https://api-dev.hookstride.com:8443", "v1"},
@@ -148,7 +151,7 @@ class ContractTest {
             return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));
         });
         explicit.sendEvent("dest", "test", payload, "same-key");
-        var explicitV1 = new HookstrideClient("test-key", URI.create("https://api-dev.hookstride.com"), "v1", request -> {
+        var explicitV1 = new HookstrideClient("test-key", ORIGIN, "v1", request -> {
             assertEquals("/api/v1/events/", request.uri().getPath());
             assertTrue(request.headers().firstValue("X-Hookstride-Accept-Held-Events").isEmpty());
             return new HookstrideClient.Response(201, bytes("{\"id\":\"12345678-1234-4234-8234-123456789abc\",\"status\":\"pending\"}"));

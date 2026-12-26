@@ -99,6 +99,13 @@ jobs:
           echo "manifest_digest=$digest" >> "$GITHUB_OUTPUT"
           echo "artifact_name=sdk-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "artifact_path=$out" >> "$GITHUB_OUTPUT"
+      - name: Bind newly built artifact to exact owner-tested wheel (tagged release only)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ARTIFACT_PATH: ${{ steps.package.outputs.artifact_path }}
+        run: python3 scripts/sdk_release_guard.py preflight --release-tag="$RELEASE_TAG" --artifact-dir="$ARTIFACT_PATH"
       - name: Upload only verified public package files and digest manifest
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -145,7 +152,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           python3 scripts/verify_priority_artifacts.py verify release-dist "$RELEASE_SHA" "$EXPECTED_DIGEST"
-          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG"
+          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG" --artifact-dir=release-dist
       - name: Generate PyPI provenance attestations
         uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
         with:
@@ -157,7 +164,7 @@ jobs:
           UV_HTTP_RETRIES: '0'
         run: |
           set -euo pipefail
-          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG"
+          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG" --artifact-dir=release-dist
           unset UV_PUBLISH_TOKEN UV_PUBLISH_USERNAME UV_PUBLISH_PASSWORD
           uv publish --trusted-publishing always --no-config --publish-url https://upload.pypi.org/legacy/ release-dist/python/*.whl release-dist/python/*.tar.gz
 
@@ -200,14 +207,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           python3 scripts/verify_priority_artifacts.py verify release-dist "$RELEASE_SHA" "$EXPECTED_DIGEST"
-          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG"
+          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG" --artifact-dir=release-dist
       - name: Stage exact reviewed tarball via OIDC (no direct publish)
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG"
+          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG" --artifact-dir=release-dist
           unset NODE_AUTH_TOKEN NPM_TOKEN
           npm stage publish ./release-dist/node/hookstride-0.2.0.tgz --access public --tag latest --provenance --fetch-retries=0 --ignore-scripts
           echo "Staged only. Owner confirms exact package and version with npm native approval."

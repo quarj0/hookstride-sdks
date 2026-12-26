@@ -32,8 +32,9 @@ Use a destination from the same project as the API key. A returned event ID mean
 
 ## API version selection
 
-Production defaults to API v1, while the canonical development origin defaults
-to API v2. To select v2 explicitly, use the development key and origin:
+The candidate defaults to API v2 for canonical production and development. It
+must not be published or used against production before the v2 cutover is
+verified. To select v2 explicitly, use the development key and origin:
 
 ```python
 dev = Hookstride(os.environ["HOOKSTRIDE_DEV_API_KEY"],

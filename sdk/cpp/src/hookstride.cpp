@@ -67,6 +67,7 @@ std::string event_url(const std::string& origin, const std::optional<std::string
     if (version && *version != "v1" && *version != "v2")
         throw std::invalid_argument("api_version must be v1 or v2.");
     v2 = version ? *version == "v2" :
+        authority == "api.hookstride.com" || authority == "api.hookstride.com:443" ||
         authority == "api-dev.hookstride.com" || authority == "api-dev.hookstride.com:443";
     if (curl_url_set(parsed.get(), CURLUPART_PATH, v2 ? "/api/v2/events/" : "/api/v1/events/", 0) != CURLUE_OK)
         throw std::invalid_argument("Invalid Hookstride HTTPS origin.");

@@ -29,15 +29,15 @@ function raises(string $exception, Closure $operation): Throwable
 
 $sent = 0;
 $client = new Client('fixture-key', transport: static function (string $url, array $headers, string $body) use (&$sent): array {
-    equal($url, 'https://api.hookstride.com/api/v1/events/', 'API path');
-    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42'], 'authentication and idempotency');
+    equal($url, 'https://api.hookstride.com/api/v2/events/', 'API path');
+    equal($headers, ['Authorization: Bearer fixture-key', 'Content-Type: application/json', 'Idempotency-Key: order-42', 'X-Hookstride-Accept-Held-Events: 1'], 'authentication and idempotency');
     equal(json_decode($body, true, flags: JSON_THROW_ON_ERROR), [
         'endpoint' => 'destination-42', 'event_type' => 'order.completed', 'payload' => ['amount' => 250],
     ], 'event request');
-    return [++$sent === 1 ? 201 : 200, '{"id":"event-42","status":"PENDING"}'];
+    return [++$sent === 1 ? 201 : 200, '{"id":"58323a05-0abe-4d01-956e-d97f6e0b62bd","status":"pending"}'];
 });
 
-$event = ['id' => 'event-42', 'status' => 'PENDING'];
+$event = ['id' => '58323a05-0abe-4d01-956e-d97f6e0b62bd', 'status' => 'pending'];
 equal($client->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'initial acceptance');
 equal($client->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => false], 'idempotent acceptance');
 
@@ -68,6 +68,10 @@ $invalid = new Client('fixture-key', transport: static fn () => [201, '{"id":3,"
 raises(RuntimeException::class, static fn () => $invalid->sendEvent('destination-42', 'order.completed', [], 'order-42'));
 
 foreach ([
+    ['https://API.HOOKSTRIDE.COM:443/', null, 'v2'],
+    ['https://api.hookstride.com:00443', null, 'v1'],
+    ['https://api.hookstride.com:8443', null, 'v1'],
+    ['https://api.hookstride.com', 'v1', 'v1'],
     ['https://API-DEV.HOOKSTRIDE.COM:443/', null, 'v2'],
     ['https://api-dev.hookstride.com:444', null, 'v1'],
     ['https://api-dev.hookstride.com:00443', null, 'v1'],
@@ -126,7 +130,7 @@ foreach ([
     raises(RuntimeException::class, static fn () => $sdk->sendEvent('destination', 'event', [], 'same-key'));
     equal($calls, 1, 'invalid receipt never rePOSTs');
 }
-$big = new Client('fixture-key', transport: static fn () => [200, '{"id":"event","status":"PENDING","value":9223372036854775808}']);
+$big = new Client('fixture-key', transport: static fn () => [200, '{"id":"event","status":"PENDING","value":9223372036854775808}'], apiVersion: 'v1');
 equal($big->sendEvent('destination', 'event', [], 'key')['event']['value'], '9223372036854775808', 'preserve large ancillary number');
 
 $body = '{"created_at":"2026-12-06T00:00:00+00:00","data":{"message":"café"},"id":"test-event","type":"payment.completed"}';
@@ -149,7 +153,7 @@ equal(Verifier::verifyDelivery($mapped, $timestamp, $mappedSignature, 'test-secr
 
 if (isset($argv[1])) {
     $legacy = new Client('fixture-key', $argv[1]);
-    equal($legacy->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => $event, 'created' => true], 'local TLS v1 request');
+    equal($legacy->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'order-42'), ['event' => ['id' => 'event-42', 'status' => 'PENDING'], 'created' => true], 'local TLS v1 request');
     $err = raises(HookstrideException::class, static fn () => $legacy->sendEvent('destination-42', 'order.completed', ['amount' => 250], 'hold'));
     equal($err->status, 202, 'local TLS v1 rejects v2-only 202');
     $live = new Client('fixture-key', $argv[1], apiVersion: 'v2');

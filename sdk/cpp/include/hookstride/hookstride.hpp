@@ -40,7 +40,7 @@ struct client_options {
     // Optional PEM CA bundle for this client, e.g. for local HTTPS testing.
     // TLS certificate and hostname verification always remain enabled.
     std::string ca_bundle;
-    // Production/custom HTTPS defaults to v1; canonical development defaults to v2.
+    // Canonical production/development HTTPS defaults to v2; other origins default to v1.
     std::optional<std::string> api_version;
 };
 
