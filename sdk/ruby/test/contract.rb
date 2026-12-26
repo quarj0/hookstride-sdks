@@ -18,13 +18,13 @@ fixture_payload = { "amount" => 250 }
 arguments = { endpoint: "destination-42", event_type: "order.completed", payload: fixture_payload, idempotency_key: "order-42" }
 calls = 0
 client = Hookstride::Client.new(api_key: "fixture-key", transport: lambda { |uri, headers, body|
-  equal(uri.to_s, "https://api.hookstride.com/api/v1/events/", "canonical endpoint")
-  equal(headers, { "Authorization" => "Bearer fixture-key", "Content-Type" => "application/json", "Idempotency-Key" => "order-42" }, "header contract")
+  equal(uri.to_s, "https://api.hookstride.com/api/v2/events/", "canonical endpoint")
+  equal(headers, { "Authorization" => "Bearer fixture-key", "Content-Type" => "application/json", "Idempotency-Key" => "order-42", "X-Hookstride-Accept-Held-Events" => "1" }, "header contract")
   equal(JSON.parse(body), { "endpoint" => "destination-42", "event_type" => "order.completed", "payload" => fixture_payload }, "payload contract")
   calls += 1
-  [calls == 1 ? 201 : 200, '{"id":"event-42","status":"PENDING"}']
+  [calls == 1 ? 201 : 200, '{"id":"58323a05-0abe-4d01-956e-d97f6e0b62bd","status":"pending"}']
 })
-accepted = { "id" => "event-42", "status" => "PENDING" }
+accepted = { "id" => "58323a05-0abe-4d01-956e-d97f6e0b62bd", "status" => "pending" }
 equal(client.send_event(**arguments), { event: accepted, created: true }, "first acceptance")
 equal(client.send_event(**arguments), { event: accepted, created: false }, "reused acceptance")
 equal(client.inspect.include?("fixture-key"), false, "redacted inspection")
@@ -52,6 +52,10 @@ error = raises(Hookstride::ResponseError) { bad_response.send_event(**arguments)
 equal(error.cause, nil, "malformed response not retained")
 
 [
+  ["https://API.HOOKSTRIDE.COM:443/", nil, "v2"],
+  ["https://api.hookstride.com:00443", nil, "v1"],
+  ["https://api.hookstride.com:8443", nil, "v1"],
+  ["https://api.hookstride.com", "v1", "v1"],
   ["https://API-DEV.HOOKSTRIDE.COM:443/", nil, "v2"],
   ["https://api-dev.hookstride.com:444", nil, "v1"],
   ["https://api-dev.hookstride.com:00443", nil, "v1"],
@@ -127,7 +131,7 @@ equal(Hookstride::Verifier.verify_delivery(webhook_id: "test-event", **mapped), 
 
 if ARGV.first
   legacy = Hookstride::Client.new(api_key: "fixture-key", base_url: ARGV.first)
-  equal(legacy.send_event(**arguments), { event: accepted, created: true }, "built-in TLS v1 transport")
+  equal(legacy.send_event(**arguments), { event: { "id" => "event-42", "status" => "PENDING" }, created: true }, "built-in TLS v1 transport")
   error = raises(Hookstride::HttpError) { legacy.send_event(**arguments.merge(idempotency_key: "hold")) }
   equal(error.status, 202, "built-in TLS v1 rejects 202")
   actual = Hookstride::Client.new(api_key: "fixture-key", base_url: ARGV.first, api_version: "v2")

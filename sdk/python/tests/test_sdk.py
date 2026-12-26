@@ -21,23 +21,23 @@ class ClientTest(unittest.TestCase):
         client = Hookstride("test-api-key")
         conn = build_connection.return_value
         response = conn.getresponse.return_value
-        response.read.return_value = b'{"id":"test-event","status":"PENDING"}'
+        response.read.return_value = b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}'
         for status in (201, 200):
             response.status = status
             result = client.send_event(**REQUEST)
             self.assertEqual(result.created, status == 201)
-            self.assertEqual(result.event["id"], "test-event")
+            self.assertEqual(result.event["id"], "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11")
 
         build_connection.assert_called_with("api.hookstride.com", port=None, timeout=15.0)
         method, path, body, headers = conn.request.call_args.args
-        self.assertEqual((method, path), ("POST", "/api/v1/events/"))
+        self.assertEqual((method, path), ("POST", "/api/v2/events/"))
         self.assertEqual(json.loads(body), {
             "endpoint": "destination-id", "event_type": "payment.completed",
             "payload": {"amount": 250},
         })
         self.assertEqual(headers, {
             "Authorization": "Bearer test-api-key", "Content-Type": "application/json",
-            "Idempotency-Key": "payment-order-123",
+            "Idempotency-Key": "payment-order-123", "X-Hookstride-Accept-Held-Events": "1",
         })
         self.assertEqual(conn.close.call_count, 2)
         response.read.assert_called_with((1 << 20) + 1)
@@ -69,7 +69,11 @@ class ClientTest(unittest.TestCase):
     @patch("hookstride.HTTPSConnection")
     def test_version_selectors_and_exact_payload_caps(self, build_connection):
         cases = [
-            ({}, "v1"),
+            ({}, "v2"),
+            ({"base_url": "https://API.HOOKSTRIDE.COM:443/"}, "v2"),
+            ({"base_url": "https://api.hookstride.com:8443"}, "v1"),
+            ({"base_url": "https://api.hookstride.com:0443"}, "v1"),
+            ({"api_version": "v1"}, "v1"),
             ({"base_url": "https://API-DEV.HOOKSTRIDE.COM:443/"}, "v2"),
             ({"base_url": "https://api-dev.hookstride.com:8443"}, "v1"),
             ({"base_url": "https://api-dev.hookstride.com:0443"}, "v1"),

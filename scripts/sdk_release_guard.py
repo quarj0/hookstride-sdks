@@ -98,8 +98,12 @@ def validate_release_evidence(release, sha):
     # Explicit owner attestation is not a substitute for inspecting live evidence.
     # The immutable release body binds the reviewed commit, successful hosted run
     # and sanitized external evidence digest without storing credentials.
+    body = release.get("body") or ""
+    for field in ("Hookstride-Production-API-Version", "Hookstride-SDK-Default-API-Version"):
+        require(re.findall(r"^" + field + r": (.*)$", body, re.MULTILINE) == ["v2"],
+                "Owner must attest production and SDK default API v2 for the exact new receipt.")
     records = re.findall(r"^Hookstride-Release-Evidence: ([0-9a-f]{40}) ([0-9]+) ([0-9a-f]{64})$",
-                         release.get("body") or "", re.MULTILINE)
+                         body, re.MULTILINE)
     require(len(records) == 1 and records[0][0] == sha, "Missing exact owner-approved release evidence.")
     _, run_id, live_receipt_digest = records[0]
     require(live_receipt_digest != "0" * 64, "Invalid live acceptance evidence digest.")
@@ -124,6 +128,21 @@ def validate_release_evidence(release, sha):
     print("Owner-attested live acceptance evidence digest", live_receipt_digest, "validation run", run_id)
 
 
+def validate_live_v2_health():
+    # Fixed public read-only readiness, no credentials, redirects or fallback.
+    # Never called by untagged CI builds or the validation-only dispatch.
+    for origin in ("https://api.hookstride.com", "https://api-dev.hookstride.com"):
+        url = origin + "/api/v2/health/"
+        request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Hookstride-SDK-release-preflight", "Cache-Control": "no-cache"})
+        try:
+            with urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({})).open(request, timeout=15) as response:
+                require(response.status == 200 and response.geturl() == url and response.headers.get("X-Hookstride-Data-Plane") == "go", "Canonical API v2 readiness is not verified.")
+                body = response.read(8193)
+                require(len(body) <= 8192 and json.loads(body) == {"status": "ok", "runtime": "go", "api_version": "v2"}, "Canonical API v2 readiness receipt is invalid.")
+        except (urllib.error.URLError, ValueError):
+            raise RuntimeError("Canonical production/development API v2 readiness is not verified.") from None
+
+
 def validate_release_tag(tag, sha):
     require(tag == RELEASE_TAG, "Expected exact stable SDK release tag.")
     require(git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}") == sha,
@@ -136,6 +155,7 @@ def validate_release_tag(tag, sha):
             release.get("published_at") and release.get("author", {}).get("login") == "quarj0",
             "A published immutable stable GitHub release is required.")
     validate_release_evidence(release, sha)
+    validate_live_v2_health()
 
 def validate_environment_config(data, branches):
     require(any(rule.get("type") == "required_reviewers" and rule.get("reviewers")

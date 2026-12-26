@@ -70,7 +70,8 @@ func newClient(config Config, apiVersion string) (*Client, error) {
 	}
 	if apiVersion == "" {
 		apiVersion = "v1"
-		if strings.EqualFold(u.Host, "api-dev.hookstride.com") || strings.EqualFold(u.Host, "api-dev.hookstride.com:443") {
+		if strings.EqualFold(u.Host, "api.hookstride.com") || strings.EqualFold(u.Host, "api.hookstride.com:443") ||
+			strings.EqualFold(u.Host, "api-dev.hookstride.com") || strings.EqualFold(u.Host, "api-dev.hookstride.com:443") {
 			apiVersion = "v2"
 		}
 	}

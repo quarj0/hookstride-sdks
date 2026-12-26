@@ -78,11 +78,12 @@ class ReleaseGuards(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     guard.owner_context()
 
+    @patch.object(guard, "validate_live_v2_health")
     @patch.object(guard, "validate_release_evidence")
     @patch.object(guard, "live_ref_commit", return_value="a"*40)
     @patch.object(guard, "git", return_value="a"*40)
     @patch.object(guard, "get_json")
-    def test_release_must_be_immutable_stable_published_owner_exact_tag(self, get_json, git, live, evidence):
+    def test_release_must_be_immutable_stable_published_owner_exact_tag(self, get_json, git, live, evidence, health):
         good = {"tag_name": guard.RELEASE_TAG, "draft": False, "prerelease": False,
                 "immutable": True, "published_at": "2026-12-26", "author": {"login": "quarj0"}}
         get_json.return_value = good
@@ -102,6 +103,22 @@ class ReleaseGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.validate_release_tag(guard.RELEASE_TAG, "b"*40)
 
+    @patch.object(guard.urllib.request, "build_opener")
+    def test_live_v2_health_requires_canonical_go_marker_and_exact_v2_receipt(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        response.geturl.side_effect = ["https://api.hookstride.com/api/v2/health/", "https://api-dev.hookstride.com/api/v2/health/"]
+        response.headers = {"X-Hookstride-Data-Plane": "go"}
+        response.read.return_value = b'{"status":"ok","runtime":"go","api_version":"v2"}'
+        guard.validate_live_v2_health()
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        for marker, body in (("other", response.read.return_value), ("go", b'{"status":"ok","runtime":"go","api_version":"v1"}')):
+            response.geturl.side_effect = None
+            response.geturl.return_value = "https://api.hookstride.com/api/v2/health/"
+            response.headers = {"X-Hookstride-Data-Plane": marker}
+            response.read.return_value = body
+            with self.assertRaises(RuntimeError): guard.validate_live_v2_health()
+
     @patch.object(guard, "get_json")
     def test_live_tag_peels_annotated_object_and_rejects_drift_or_cycle(self, get_json):
         ref = "tags/" + guard.RELEASE_TAG
@@ -119,7 +136,7 @@ class ReleaseGuards(unittest.TestCase):
     @patch.object(guard, "get_json")
     def test_evidence_pins_exact_main_success_and_all_jobs(self, get_json):
         sha = "a"*40
-        release = {"body": f"Hookstride-Release-Evidence: {sha} 123 {'b'*64}",
+        release = {"body": f"Hookstride-Production-API-Version: v2\nHookstride-SDK-Default-API-Version: v2\nHookstride-Release-Evidence: {sha} 123 {'b'*64}",
                    "assets": [{"name": "live-acceptance-evidence.json", "state": "uploaded", "digest": "sha256:" + "b"*64, "size": 500}]}
         run = {"head_sha": sha, "head_branch": "main", "path": ".github/workflows/sdk-validation.yml",
                "event": "push", "status": "completed", "conclusion": "success", "repository": {"full_name": guard.REPO}}
@@ -136,7 +153,7 @@ class ReleaseGuards(unittest.TestCase):
         get_json.side_effect = [run, {"total_count": len(jobs), "jobs": jobs[:-1] + [jobs[-1] | {"conclusion": "skipped"}]}]
         with self.assertRaises(RuntimeError):
             guard.validate_release_evidence(release, sha)
-        for wrong in (release | {"body": ""}, release | {"body": release["body"] + "\n" + release["body"]}, release | {"body": release["body"].replace("b"*64, "0"*64)}, release | {"assets": []}):
+        for wrong in (release | {"body": ""}, release | {"body": release["body"] + "\n" + release["body"]}, release | {"body": release["body"].replace("b"*64, "0"*64)}, release | {"assets": []}, release | {"body": release["body"].replace("Hookstride-Production-API-Version: v2", "Hookstride-Production-API-Version: v1")}, release | {"body": release["body"].replace("Hookstride-SDK-Default-API-Version: v2\n", "")}):
             with self.assertRaises(RuntimeError):
                 guard.validate_release_evidence(wrong, sha)
 

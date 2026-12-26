@@ -61,9 +61,9 @@ See the [Hookstride docs](https://hookstride.com/docs#webhook-security) for sign
 
 ### API version compatibility
 
-Production and other trusted HTTPS origins default to API v1 (64 KiB serialized
-JSON payload maximum). The canonical development HTTPS origin defaults to API v2
-(256 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
+The candidate defaults to API v2 (256 KiB serialized JSON payload maximum)
+for canonical production and development. Other trusted HTTPS origins default
+to API v1 (64 KiB). Explicitly select v1 or v2 only when the intended origin supports it;
 there is no automatic fallback or retry. For example, `new Hookstride\Client($key, baseUrl: 'https://api-dev.hookstride.com', apiVersion: 'v2')`.
 Use credentials for the selected environment. Production v2 availability must be
 confirmed independently; SDK compatibility does not activate it.
