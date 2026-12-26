@@ -1,7 +1,6 @@
 {
   "name": "hookstride",
-  "version": "0.2.0-rc.1",
-  "private": true,
+  "version": "0.2.0",
   "license": "MIT",
   "description": "Send events to Hookstride and verify signed deliveries from Node.js.",
   "type": "module",

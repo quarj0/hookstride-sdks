@@ -13,7 +13,7 @@ This is a **non-publishing** release candidate for API v1 and v2 with production
 | Ruby | RubyGems: hookstride | `gem install hookstride` |
 | C++ | CMake install and tagged GitHub source | CMake package / find_package(hookstride CONFIG REQUIRED) |
 
-The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go module proxy and HTTP 404 at the official Python, npm, PHP, Maven, Rust and Ruby endpoints for the proposed names above. Names remain proposed until actual registry ownership is verified. A missing public package does not reserve a name or establish publishing rights. The existing source-local packaging metadata prevents accidental npm, Rust, Maven and Ruby publication; do not relax those controls until review and release approval.
+The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go module proxy and HTTP 404 at the official Python, npm, PHP, Maven, Rust and Ruby endpoints for the proposed names above. Names remain proposed until actual registry ownership is verified. A missing public package does not reserve a name or establish publishing rights. The priority stable metadata is intended only for the separately reviewed owner release workflow below. The remaining Rust, Maven and Ruby candidate safeguards are retained until each namespace and release workflow are verified.
 
 ## Required gates
 
@@ -21,6 +21,148 @@ The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go
 2. Verify actual production v1 health and authorized disposable-receiver acceptance plus development v2 behavior; production v2 availability is not assumed for this dual-version release. Verify 201/200 idempotency, v1 rejection of negotiated holds, v2 canonical UUID and known-state receipt validation, v2 202 held receipt and deadline, non-acceptance on 429, signature authentication, and safe retry behavior. No real customer data or secrets in logs. Any v2-only release must wait for actual production v2 commissioning.
 3. Confirm registry names/namespace ownership and repository authorization. Configure narrowly scoped trusted publishers or interactive release with 2FA; PyPI pending trusted publisher, npm stage/review with provenance if available. Packagist needs an authorized account; Maven Central namespace requires verification and signed archives; crates.io and RubyGems require authorized maintainers. Never commit tokens or grant broad registry access.
 4. On GitHub-hosted runners, validate all eight languages from the exact release SHA, including certificate-verified real HTTPS, no redirect/fallback/duplicate POST, and exact-version independent package consumers. Build wheel/source, npm tarball, Go module, Composer package, Maven JAR/sources/javadoc, Rust crate, gem, and CMake install consumer. Inspect package contents for licenses, proper import names and no credentials/test-only artifacts. Use immutable version tags and artifact checksums.
-5. After explicit owner authorization, prioritize Python and Node (one JS + TS package) and Go, then PHP/Java/Rust/Ruby and C++ when individual registry/consumer gates pass. No automated publishing workflow exists in the candidate; keep package-specific safety flags and RC metadata until an exact reviewed stable release and registry authority are verified. Install the exact published versions from public registries in clean environments, validate the package integrity and public import examples, then update the public docs and announce only verified releases. No automatic promotion of a draft or prerelease.
+5. After explicit owner authorization, prioritize Python and Node (one JS + TS package) and Go, then PHP/Java/Rust/Ruby and C++ when individual registry/consumer gates pass. The owner-only priority workflow below defaults to validation only; keep other package-specific safety flags and RC metadata until their exact reviewed stable release and registry authority are verified. Install the exact published versions from public registries in clean environments, validate the package integrity and public import examples, then update the public docs and announce only verified releases. No automatic promotion of a draft or prerelease.
 
 All SDKs are server-side. Use project-scoped delivery keys to submit events and receiver-specific signing secrets to authenticate original bytes. An accepted receipt (including a held receipt) is not delivery confirmation. Never expose either credential in a browser bundle or mobile app.
+
+## Priority stable release procedure (Python, JS/TS, Go)
+
+The priority candidate carries stable package metadata for 0.2.0 only for
+Python and the shared Node.js/TypeScript package. Go uses the same reviewed
+module code and a module-specific tag. **No package name is claimed and no
+package is published by this change.** The other five ecosystems retain their
+candidate metadata and publication safeguards.
+
+The owner-only `.github/workflows/sdk-release.yml` workflow runs on GitHub-hosted
+runners. Dispatch without a release tag or package flags to validate and build
+the wheel, source distribution and npm tarball. It returns a public artifact
+bundle with an exact source identity and SHA-256 manifest; it does not upload
+to a registry or create tags. All release jobs verify the same manifest and
+archive contents after download. CI independently checks the package and real
+TLS contracts for the candidate. Staging/publishing is a separate owner
+decision; do not alter an already published artifact or tag.
+
+### 1. Review and validate, no publication
+
+After exact code and metadata review, required checks, and authorized merge to
+SDK repository main, run:
+
+```sh
+gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main
+```
+
+Inspect the successful run, actor, exact main SHA, downloadable package bundle,
+manifest and package contents. Before any registry write, obtain the owner's
+explicit approval of the release and verify production v1 and development v2
+event acceptance with authorized disposable credentials and receiver.
+Production v2 is not required for this backwards-compatible release.
+
+For the release-specific run, the owner creates a **published immutable stable GitHub
+release** (enable native immutable releases first), with tag `sdk-v0.2.0` targeting the exact reviewed SDK main SHA
+(not a prerelease, draft, moving branch or another repository). The workflow
+will require the tag's peeled commit to equal exact main dispatch commit and
+check the release author and verify current remote main/tag immediately before
+registry writes. Before publishing that immutable release, review the exact
+successful **main** SDK validation run (all 12 jobs), code reviews and a
+sanitized live test receipt from authorized production v1 and dev v2 disposable
+acceptance. Attach the reviewed, secret-free `live-acceptance-evidence.json`
+(up to 64 KiB; no customer identifiers, credentials or payloads) to that release
+while still draft, then publish it immutably. The release body must contain
+exactly one owner-approved line:
+
+```text
+Hookstride-Release-Evidence: <exact-40-hex-main-SHA> <successful-main-SDK-validation-run-ID> <SHA256-of-reviewed-live-receipt>
+```
+
+The workflow verifies the run and all named jobs via the GitHub API and binds
+that exact evidence digest to the immutable release asset metadata. It cannot verify live
+receipt contents from its hash alone; the owner must inspect and approve the
+actual evidence and code review before creating the release. Do not invent a
+receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
+upload and does not publish the Go submodule tag.
+
+### 2. Python (PyPI)
+
+The proposed `hookstride` name was publicly absent at the audit, but a missing
+project is not a reservation or proof of publishing rights. In the owner's
+PyPI account, create a
+[pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+for project `hookstride`, GitHub owner `quarj0`, repository `hookstride-sdks`,
+workflow filename `sdk-release.yml`, environment `sdk-pypi`. Verify the fields
+and current registry name again at release time.
+
+In GitHub, the owner must explicitly configure the `sdk-pypi` environment with
+required reviewers and a deployment branch policy allowing only `main`.
+The workflow reads these native rules before starting the publish job and
+rechecks them before publishing and verifies the current run has an explicit recorded approval for that exact environment. Never reuse a prior run approval: registry-writing workflows require a fresh owner dispatch, not a rerun. GitHub enforces the environment approval.
+Do not bypass those protections or pass registry credentials in chat, source,
+or workflow secrets. PyPI itself validates the trusted publisher. After
+explicit approval, the owner can dispatch:
+
+```sh
+gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main \
+  -f release_tag=sdk-v0.2.0 -f publish_python=true
+```
+
+This job is a real upload; inspect the exact build artifact/digests before
+approving the protected environment. It uses OIDC only, generates provenance
+attestations and does not allow token fallback. HTTP retries are disabled for
+the upload client; an uncertain or partial registry result must stop and be
+reconciled with the official registry before any new dispatch. Verify actual PyPI project
+metadata, both artifact digests and clean installation before advertising
+`pip install hookstride`.
+
+### 3. JavaScript + TypeScript (npm)
+
+One package, `hookstride`, contains both JS and TypeScript declarations.
+A public 404 is not proof of name ownership. The first npm package creation
+requires a separately approved owner-controlled action. As described in
+[npm's first package publication guidance](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/),
+staging a new package can create a visible placeholder. Do not do this without
+the owner's express approval.
+
+Dispatch a tagged **validation-only** workflow, then verify the downloaded
+public artifact bundle for the exact reviewed main SHA and displayed manifest
+digest. Run `python scripts/sdk_release_guard.py npm-first-check` against the
+public registry again. After the owner explicitly approves first-stage
+publication, use their authenticated npm CLI with native 2FA, not credentials
+provided to an agent:
+
+```sh
+# In the downloaded artifact bundle, with EXPECTED_MANIFEST_SHA taken
+# from the successful reviewed tagged workflow (not from the bundle itself):
+printf '%s  SHA256SUMS\n' "$EXPECTED_MANIFEST_SHA" | sha256sum -c -
+sha256sum -c SHA256SUMS
+npm stage publish ./node/hookstride-0.2.0.tgz --access public --tag latest --fetch-retries=0 --ignore-scripts
+npm stage list hookstride
+```
+
+The owner verifies the stage ID, package name, 0.2.0, digest and content, then
+uses npm's native stage approval (which publishes the package); no automated
+approval. After the package is established, configure its
+[trusted publisher](https://docs.npmjs.com/trusted-publishers/) for the exact
+workflow and `sdk-npm` environment with stage-only permission. Configure that
+GitHub environment with required reviewers and branch policy allowing only
+main. The later owner-dispatched workflow supports `stage_npm=true` for an
+unpublished version in an established repository-owned namespace. It will
+**not** attempt first publication or direct `npm publish` and requires OIDC,
+a separate native stage approval and artifact verification. Verify the actual
+registry release and install/import before advertising `npm install hookstride`.
+
+### 4. Go module
+
+Do not create the Go version tag before separate owner authorization.
+Go publication occurs when the module-specific tag is pushed to the public
+repository, independent of the aggregate GitHub release. At the exact reviewed
+SDK main SHA, the owner creates and pushes `sdk/go/v0.2.0`, leaving existing
+`sdk/go/v0.1.0` immutable. The owner can dispatch the read-only verification:
+
+```sh
+gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main \
+  -f release_tag=sdk-v0.2.0 -f verify_go=true
+```
+
+The check requires the exact Go tag on the stable reviewed SHA and compares
+module-proxy/checksum-verified source files to the checked-out Go module.
+There is no workflow tag write. Then verify a clean consumer can import the
+specific public version before advertising `go get github.com/quarj0/hookstride-sdks/sdk/go`.
