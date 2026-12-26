@@ -107,7 +107,7 @@ class ReleaseGuards(unittest.TestCase):
             guard.validate_release_tag(guard.RELEASE_TAG, "b"*40)
 
     @patch.object(guard.urllib.request, "build_opener")
-    def test_live_v2_health_requires_canonical_go_marker_and_exact_v2_receipt(self, opener):
+    def test_live_v2_health_rejects_contradictory_marker_and_wrong_version(self, opener):
         response = opener.return_value.open.return_value.__enter__.return_value
         response.status = 200
         response.geturl.side_effect = ["https://api.hookstride.com/api/v2/health/", "https://api-dev.hookstride.com/api/v2/health/"]
@@ -121,6 +121,33 @@ class ReleaseGuards(unittest.TestCase):
             response.headers = {"X-Hookstride-Data-Plane": marker}
             response.read.return_value = body
             with self.assertRaises(RuntimeError): guard.validate_live_v2_health()
+
+    @patch.object(guard.urllib.request, "build_opener")
+    def test_phase_one_and_two_health_contracts_on_both_fixed_origins(self, opener):
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.status = 200
+        expected = ["https://api.hookstride.com/api/v2/health/", "https://api-dev.hookstride.com/api/v2/health/"]
+        for body in (b'{"status":"ok","runtime":"go","api_version":"v2"}', b'{"status":"ok","api_version":"v2"}'):
+            response.geturl.side_effect = expected
+            response.headers = {}
+            response.read.return_value = body
+            opener.return_value.open.reset_mock()
+            guard.validate_live_v2_health()
+            requests = [call.args[0] for call in opener.return_value.open.call_args_list]
+            self.assertEqual([request.full_url for request in requests], expected)
+            self.assertTrue(all(request.get_header("Authorization") is None for request in requests))
+        for body, header, origin in (
+            (b'{"status":"ok","runtime":"django","api_version":"v2"}', {}, expected[0]),
+            (b'{"status":"ok","api_version":"v1"}', {}, expected[0]),
+            (b'{"status":"ok","api_version":"v2"}', {"X-Hookstride-Data-Plane": "other"}, expected[0]),
+            (b'{"status":"ok","api_version":"v2"}', {}, "https://wrong.invalid/api/v2/health/"),
+        ):
+            response.geturl.side_effect = None
+            response.geturl.return_value = origin
+            response.headers = header
+            response.read.return_value = body
+            with self.assertRaises(RuntimeError):
+                guard.validate_live_v2_health()
 
     @patch.object(guard, "get_json")
     def test_live_tag_peels_annotated_object_and_rejects_drift_or_cycle(self, get_json):

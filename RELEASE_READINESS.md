@@ -87,9 +87,10 @@ matches the owner-tested wheel before any registry action, and rechecks it after
 native registry approval. The owner must still inspect and approve the actual
 default-v2 evidence and code review before creating the release. The
 release workflow separately rechecks fresh unauthenticated fixed production
-and development v2 health (HTTP 200 with the verified HTTPS Go runtime marker
-and v2 body); health alone is never acceptance evidence. Do not invent a
-receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
+and development v2 health (HTTP 200 on fixed certificate-verified canonical
+HTTPS origins, exact v2 readiness body with or without legacy runtime/header
+implementation identifiers; contradictory identifiers fail closed). Health
+alone is never acceptance evidence. Do not invent a receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
 upload and does not publish the Go submodule tag.
 
 ### 2. Python (PyPI)
