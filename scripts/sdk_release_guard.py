@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
 import json
 import os
 import pathlib
@@ -10,6 +12,7 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 REPO = "quarj0/hookstride-sdks"
 REPO_URL = "https://github.com/" + REPO
@@ -94,6 +97,108 @@ VALIDATION_JOBS = {"cpp", "go", "java (21)", "java (25)", "node (22)", "node (24
                    "Validate stable priority SDK artifacts (no publication)"}
 
 
+def download_evidence_asset(asset, digest):
+    asset_id = asset.get("id")
+    require(type(asset_id) is int and asset_id > 0, "Invalid evidence asset identity.")
+    url = GITHUB + "/releases/assets/" + str(asset_id)
+    opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, headers={
+        "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+        "Accept": "application/octet-stream", "User-Agent": "Hookstride-SDK-release-preflight",
+    })
+    try:
+        response = opener.open(request, timeout=20)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 302:
+            raise RuntimeError("Unable to download approved evidence asset.") from None
+        redirect = urlsplit(exc.headers.get("Location", ""))
+        # GitHub's signed asset URL must never receive the GitHub token.
+        require(redirect.scheme == "https" and redirect.netloc == "release-assets.githubusercontent.com"
+                and redirect.path.startswith("/github-production-release-asset-") and not redirect.fragment,
+                "Untrusted evidence download redirect.")
+        try:
+            response = opener.open(urllib.request.Request(redirect.geturl(), headers={"Accept": "application/octet-stream"}), timeout=20)
+        except urllib.error.URLError:
+            raise RuntimeError("Unable to download approved evidence asset.") from None
+    except urllib.error.URLError:
+        raise RuntimeError("Unable to download approved evidence asset.") from None
+    with response as response:
+        require(response.status == 200, "Evidence asset download failed.")
+        data = response.read(65537)
+    require(len(data) == asset["size"] <= 65536 and hashlib.sha256(data).hexdigest() == digest,
+            "Evidence asset bytes differ from the immutable approved digest.")
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise RuntimeError("Invalid evidence asset JSON.") from None
+
+
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None and value != "0"*64
+
+
+def valid_timestamp(value):
+    try:
+        return isinstance(value, str) and len(value) <= 40 and dt.datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def validate_receipt_content(value, sha, run_id):
+    fields = {"schema", "sdk_commit", "sdk_version", "sdk_wheel_sha256", "sdk_validation_run",
+              "owner_validation_run", "generated_at", "results", "no_automatic_retries", "no_replay",
+              "production_api_version", "sdk_default_production_api_version", "production_witness_matches_sdk_default",
+              "production_default_invocation"}
+    require(type(value) is dict and set(value) == fields, "Unexpected live receipt fields.")
+    require(value["schema"] == "hookstride-sdk-live-acceptance-v2" and value["sdk_commit"] == sha and
+            value["sdk_version"] == VERSION and valid_digest(value["sdk_wheel_sha256"]) and
+            type(value["sdk_validation_run"]) is int and str(value["sdk_validation_run"]) == run_id and
+            type(value["owner_validation_run"]) is int and value["owner_validation_run"] > 0 and
+            value["production_api_version"] == value["sdk_default_production_api_version"] == "v2" and
+            value["production_witness_matches_sdk_default"] is True and value["production_default_invocation"] is True and
+            value["no_automatic_retries"] is True and value["no_replay"] is True and valid_timestamp(value["generated_at"]),
+            "Receipt must prove the exact v2-default SDK release, not an explicit compatibility witness.")
+    origins = {"production": "https://api.hookstride.com", "development": "https://api-dev.hookstride.com"}
+    states = {"pending", "delivering", "delivered", "failed"}
+    fields = {"environment", "api_origin", "api_version", "initial_http_status", "duplicate_http_status",
+              "initial_state", "duplicate_state", "same_event_id", "same_idempotency_key_and_data",
+              "event_id_sha256", "https_posts_observed", "tls_protocols", "started_at", "finished_at", "signed_receiver_proof"}
+    require(type(value["results"]) is list and len(value["results"]) == 2, "Expected both environment results.")
+    seen = set()
+    for item in value["results"]:
+        require(type(item) is dict and set(item) == fields, "Unexpected acceptance result fields.")
+        env = item["environment"]
+        require(type(env) is str and env in origins and env not in seen, "Invalid or duplicate environment evidence.")
+        seen.add(env)
+        require(item["api_origin"] == origins[env] and item["api_version"] == "v2" and
+                type(item["initial_http_status"]) is int and item["initial_http_status"] == 201 and
+                type(item["duplicate_http_status"]) is int and item["duplicate_http_status"] == 200 and
+                type(item["initial_state"]) is str and item["initial_state"] in states and
+                type(item["duplicate_state"]) is str and item["duplicate_state"] in states and
+                item["same_event_id"] is True and item["same_idempotency_key_and_data"] is True and
+                valid_digest(item["event_id_sha256"]) and
+                type(item["https_posts_observed"]) is int and item["https_posts_observed"] == 2 and
+                type(item["tls_protocols"]) is list and 1 <= len(item["tls_protocols"]) <= 2 and
+                all(p in ("TLSv1.2", "TLSv1.3") for p in item["tls_protocols"]) and
+                valid_timestamp(item["started_at"]) and valid_timestamp(item["finished_at"]) and
+                dt.datetime.fromisoformat(item["started_at"]) <= dt.datetime.fromisoformat(item["finished_at"]),
+                "Invalid exact acceptance result.")
+        proof = item["signed_receiver_proof"]
+        require(proof is None or (type(proof) is dict and
+                set(proof) == {"verified", "verified_at", "same_event_and_synthetic_payload"} and
+                proof["verified"] is True and valid_timestamp(proof["verified_at"]) and
+                proof["same_event_and_synthetic_payload"] is True), "Invalid receiver proof.")
+    return value["sdk_wheel_sha256"]
+
+
+def validate_witness_wheel(artifact_dir, expected_digest):
+    wheel = pathlib.Path(artifact_dir) / "python" / f"hookstride-{VERSION}-py3-none-any.whl"
+    require(wheel.is_file() and not wheel.is_symlink() and wheel.stat().st_size <= 1024 * 1024,
+            "Exact tested wheel is missing or invalid.")
+    require(hashlib.sha256(wheel.read_bytes()).hexdigest() == expected_digest,
+            "The release wheel differs from the owner-tested immutable wheel.")
+
+
 def validate_release_evidence(release, sha):
     # Explicit owner attestation is not a substitute for inspecting live evidence.
     # The immutable release body binds the reviewed commit, successful hosted run
@@ -113,6 +218,8 @@ def validate_release_evidence(release, sha):
             evidence_assets[0].get("digest") == "sha256:" + live_receipt_digest and
             isinstance(evidence_assets[0].get("size"), int) and 0 < evidence_assets[0]["size"] <= 65536,
             "Immutable release is missing the exact approved sanitized live evidence asset.")
+    receipt = download_evidence_asset(evidence_assets[0], live_receipt_digest)
+    wheel_digest = validate_receipt_content(receipt, sha, run_id)
     run = get_json(GITHUB + "/actions/runs/" + run_id, github=True)
     require(run.get("head_sha") == sha and run.get("head_branch") == "main" and
             run.get("path") == ".github/workflows/sdk-validation.yml" and
@@ -126,6 +233,7 @@ def validate_release_evidence(release, sha):
             all(item.get("status") == "completed" and item.get("conclusion") == "success" for item in items),
             "Exact all-language validation jobs are incomplete or unsuccessful.")
     print("Owner-attested live acceptance evidence digest", live_receipt_digest, "validation run", run_id)
+    return wheel_digest
 
 
 def validate_live_v2_health():
@@ -154,8 +262,9 @@ def validate_release_tag(tag, sha):
             release.get("prerelease") is False and release.get("immutable") is True and
             release.get("published_at") and release.get("author", {}).get("login") == "quarj0",
             "A published immutable stable GitHub release is required.")
-    validate_release_evidence(release, sha)
+    wheel_digest = validate_release_evidence(release, sha)
     validate_live_v2_health()
+    return wheel_digest
 
 def validate_environment_config(data, branches):
     require(any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
@@ -254,6 +363,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["preflight", "publish-python", "stage-npm", "verify-go", "npm-first-check"])
     parser.add_argument("--release-tag", default="")
+    parser.add_argument("--artifact-dir")
     parser.add_argument("--publish-python", action="store_true")
     parser.add_argument("--stage-npm", action="store_true")
     parser.add_argument("--verify-go", action="store_true")
@@ -270,7 +380,11 @@ def main():
         require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
                 "Use a new owner dispatch for a release, not a reused run approval.")
     if args.release_tag or mutation:
-        validate_release_tag(args.release_tag, sha)
+        wheel_digest = validate_release_tag(args.release_tag, sha)
+        if args.action in ("publish-python", "stage-npm"):
+            require(args.artifact_dir, "Verified local artifact directory required.")
+        if args.artifact_dir:
+            validate_witness_wheel(args.artifact_dir, wheel_digest)
     if args.publish_python or args.action == "publish-python":
         check_environment("python", require_approval=args.action == "publish-python")
         check_registry("python")

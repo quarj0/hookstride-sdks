@@ -80,9 +80,12 @@ Hookstride-Release-Evidence: <exact-40-hex-main-SHA> <successful-main-SDK-valida
 ```
 
 The workflow verifies the run and all named jobs via the GitHub API and binds
-that exact evidence digest to the immutable release asset metadata. It cannot verify live
-receipt contents from its hash alone; the owner must inspect and approve the
-actual default-v2 evidence and code review before creating the release. The
+that exact evidence digest to the immutable release asset metadata and downloads
+the bounded asset bytes to verify the hash and strict receipt identity and both
+canonical v2 acceptance results. It checks that the exact rebuilt wheel hash
+matches the owner-tested wheel before any registry action, and rechecks it after
+native registry approval. The owner must still inspect and approve the actual
+default-v2 evidence and code review before creating the release. The
 release workflow separately rechecks fresh unauthenticated fixed production
 and development v2 health (HTTP 200 with the verified HTTPS Go runtime marker
 and v2 body); health alone is never acceptance evidence. Do not invent a
