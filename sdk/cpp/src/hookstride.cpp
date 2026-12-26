@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <regex>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -42,7 +43,7 @@ bool printable(std::string_view value, unsigned char minimum, std::size_t max) {
         });
 }
 
-std::string event_url(const std::string& origin) {
+std::string event_url(const std::string& origin, const std::optional<std::string>& version, bool& v2) {
     std::string_view input(origin);
     if (!input.starts_with("https://") || input.find_first_of("?#@\\") != input.npos ||
         !printable(input, 0x21, 2048)) {
@@ -54,15 +55,38 @@ std::string event_url(const std::string& origin) {
         throw std::invalid_argument("base_url must be an HTTPS origin without credentials, path or query.");
 
     owned<CURLU, curl_url_cleanup> parsed(curl_url());
-    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, origin.c_str(), 0) != CURLUE_OK ||
-        curl_url_set(parsed.get(), CURLUPART_PATH, "/api/v1/events/", 0) != CURLUE_OK) {
+    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, origin.c_str(), 0) != CURLUE_OK) {
         throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     }
+    // Compare the original authority, not libcurl's normalized host. Encoded
+    // spellings and noncanonical ports do not implicitly select API v2.
+    std::string authority(rest);
+    std::transform(authority.begin(), authority.end(), authority.begin(), [](unsigned char c) {
+        return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+    });
+    if (version && *version != "v1" && *version != "v2")
+        throw std::invalid_argument("api_version must be v1 or v2.");
+    v2 = version ? *version == "v2" :
+        authority == "api-dev.hookstride.com" || authority == "api-dev.hookstride.com:443";
+    if (curl_url_set(parsed.get(), CURLUPART_PATH, v2 ? "/api/v2/events/" : "/api/v1/events/", 0) != CURLUE_OK)
+        throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     char* raw = nullptr;
     const auto status = curl_url_get(parsed.get(), CURLUPART_URL, &raw, 0);
     owned<char, curl_free> url(raw);
     if (status != CURLUE_OK || !url) throw std::invalid_argument("Invalid Hookstride HTTPS origin.");
     return url.get();
+}
+
+bool valid_deadline(const std::string& value) {
+    // RFC3339 date/time with an explicit UTC offset, including fractional seconds.
+    static const std::regex pattern(R"(^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))$)");
+    std::smatch fields;
+    if (value.size() > 128 || !std::regex_match(value, fields, pattern)) return false;
+    const int year = std::stoi(fields[1]), month = std::stoi(fields[2]), day = std::stoi(fields[3]);
+    const std::chrono::year_month_day date{std::chrono::year(year), std::chrono::month(static_cast<unsigned>(month)), std::chrono::day(static_cast<unsigned>(day))};
+    return year > 0 && date.ok() && std::stoi(fields[4]) < 24 &&
+        std::stoi(fields[5]) < 60 && std::stoi(fields[6]) < 60 &&
+        (fields[8] == "Z" || (std::stoi(fields[9]) < 24 && std::stoi(fields[10]) < 60));
 }
 
 void validate_payload(const nlohmann::json& value) {
@@ -135,7 +159,7 @@ client::client(std::string delivery_api_key, client_options options)
     if (options_.ca_bundle.find('\0') != std::string::npos)
         throw std::invalid_argument("Invalid CA bundle path.");
     initialize_curl();
-    event_url_ = event_url(options_.base_url);
+    event_url_ = event_url(options_.base_url, options_.api_version, v2_);
 }
 
 event_acceptance client::send_event(const event_request& request) const {
@@ -147,8 +171,13 @@ event_acceptance client::send_event(const event_request& request) const {
     std::string body;
     try {
         validate_payload(request.payload);
+        const auto payload = request.payload.dump();
+        if (payload.size() > (v2_ ? 256u : 64u) * 1024u)
+            throw std::invalid_argument("JSON payload exceeds the selected API version limit.");
         body = nlohmann::json{{"endpoint", request.destination_id},
-                              {"event_type", request.event_type}, {"payload", request.payload}}.dump();
+                              {"event_type", request.event_type}}.dump();
+        body.pop_back();
+        body += ",\"payload\":" + payload + "}";
     } catch (const nlohmann::json::exception&) {
         throw std::invalid_argument("Could not encode the event request as valid UTF-8 JSON.");
     }
@@ -158,6 +187,7 @@ event_acceptance client::send_event(const event_request& request) const {
     append(headers, "Authorization: Bearer " + key_);
     append(headers, "Content-Type: application/json");
     append(headers, "Idempotency-Key: " + request.idempotency_key);
+    if (v2_) append(headers, "X-Hookstride-Accept-Held-Events: 1");
     owned<CURL, curl_easy_cleanup> curl(curl_easy_init());
     if (!curl) throw std::runtime_error("Could not initialize Hookstride HTTPS request.");
     set(curl.get(), CURLOPT_URL, event_url_.c_str());
@@ -180,14 +210,29 @@ event_acceptance client::send_event(const event_request& request) const {
     long http_status = 0;
     if (curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_status) != CURLE_OK)
         throw std::runtime_error("Could not read the Hookstride HTTP status.");
-    if (http_status != 200 && http_status != 201) throw request_error(http_status);
+    if (http_status != 200 && http_status != 201 && !(v2_ && http_status == 202)) throw request_error(http_status);
 
     auto event = nlohmann::json::parse(response, nullptr, false);
     if (!event.is_object() || !event.contains("id") || !event["id"].is_string() ||
         !event.contains("status") || !event["status"].is_string() ||
-        event["id"].get_ref<const std::string&>().empty())
+        event["id"].get_ref<const std::string&>().empty() || event["status"].get_ref<const std::string&>().empty())
         throw std::runtime_error("Hookstride returned an invalid event response.");
-    return {event["id"].get<std::string>(), event["status"].get<std::string>(), http_status == 201};
+    const auto status = event["status"].get<std::string>();
+    if (v2_) {
+        static const std::regex uuid(R"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})");
+        if (!std::regex_match(event["id"].get_ref<const std::string&>(), uuid) ||
+            (status != "pending" && status != "delivering" && status != "delivered" &&
+             status != "failed" && status != "held_for_credits" && status != "expired_for_credits"))
+            throw std::runtime_error("Hookstride returned an invalid event response.");
+    }
+    const auto held = status == "held_for_credits" || status == "expired_for_credits";
+    std::string deadline;
+    if (event.contains("credit_hold_expires_at") && event["credit_hold_expires_at"].is_string())
+        deadline = event["credit_hold_expires_at"].get<std::string>();
+    if ((!v2_ && held) || (http_status == 202 && status != "held_for_credits") ||
+        (held && (http_status == 201 || !valid_deadline(deadline))))
+        throw std::runtime_error("Hookstride returned an invalid credit-hold response.");
+    return {event["id"].get<std::string>(), status, http_status == 201 || http_status == 202, deadline};
 }
 
 std::int64_t unix_time_seconds() noexcept {

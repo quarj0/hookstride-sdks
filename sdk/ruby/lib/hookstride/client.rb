@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "date"
 require "json"
 require "net/http"
 require "openssl"
@@ -26,7 +27,7 @@ module Hookstride
 
     # Use a trusted, configured origin. An injected transport receives
     # (URI, headers, body) and returns [Integer HTTP status, String body].
-    def initialize(api_key:, base_url: "https://api.hookstride.com", transport: nil)
+    def initialize(api_key:, base_url: "https://api.hookstride.com", transport: nil, api_version: nil)
       unless api_key.is_a?(String) && api_key.ascii_only? && /\A[!-~]+\z/.match?(api_key)
         raise ArgumentError, "A project delivery API key is required."
       end
@@ -39,7 +40,12 @@ module Hookstride
       unless @endpoint.hostname && (1..65_535).cover?(@endpoint.port)
         raise ArgumentError, "base_url must be a valid HTTPS origin."
       end
-      @endpoint.path = "/api/v1/events/"
+      unless api_version.nil? || %w[v1 v2].include?(api_version)
+        raise ArgumentError, "api_version must be v1 or v2."
+      end
+      authority = base_url.delete_prefix("https://").delete_suffix("/").downcase
+      @v2 = api_version.nil? ? %w[api-dev.hookstride.com api-dev.hookstride.com:443].include?(authority) : api_version == "v2"
+      @endpoint.path = @v2 ? "/api/v2/events/" : "/api/v1/events/"
       @api_key = api_key.dup.freeze
       @transport = transport || method(:post)
       raise ArgumentError, "transport must respond to call." unless @transport.respond_to?(:call)
@@ -68,9 +74,10 @@ module Hookstride
         "Content-Type" => "application/json",
         "Idempotency-Key" => idempotency_key
       }
+      headers["X-Hookstride-Accept-Held-Events"] = "1" if @v2
       status, response = @transport.call(@endpoint.dup, headers, body)
       raise ResponseError, "Hookstride returned an invalid HTTP status." unless status.is_a?(Integer)
-      raise HttpError, status unless [200, 201].include?(status)
+      raise HttpError, status unless (@v2 ? [200, 201, 202] : [200, 201]).include?(status)
 
       unless response.is_a?(String) && response.bytesize <= MAX_RESPONSE_BYTES
         raise ResponseError, "Hookstride event response is missing or too large."
@@ -84,7 +91,17 @@ module Hookstride
         raise ResponseError, "Hookstride returned an invalid event response."
       end
 
-      { event: event, created: status == 201 }
+      if @v2 && (!/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/.match?(event["id"]) ||
+                 !%w[pending delivering delivered failed held_for_credits expired_for_credits].include?(event["status"]))
+        raise ResponseError, "Hookstride returned an invalid event response."
+      end
+      held = %w[held_for_credits expired_for_credits].include?(event["status"])
+      if (!@v2 && held) || (status == 202 && event["status"] != "held_for_credits") ||
+         (held && (status == 201 || !valid_deadline?(event["credit_hold_expires_at"])))
+        raise ResponseError, "Hookstride returned an invalid credit-hold response."
+      end
+
+      { event: event, created: status == 201 || status == 202 }
     rescue JSON::ParserError
       raise ResponseError, "Hookstride returned an invalid event response.", cause: nil
     end
@@ -92,9 +109,23 @@ module Hookstride
     private
 
     def encode_event(endpoint, event_type, payload)
-      JSON.generate({ endpoint: endpoint, event_type: event_type, payload: payload })
+      encoded = JSON.generate(payload)
+      raise ArgumentError, "JSON payload exceeds the selected API version limit." if encoded.bytesize > (@v2 ? 256 : 64) * 1024
+
+      JSON.generate({ endpoint: endpoint, event_type: event_type }).delete_suffix("}") + ',"payload":' + encoded + "}"
     rescue JSON::GeneratorError, EncodingError
       raise ArgumentError, "Payload must be valid JSON.", cause: nil
+    end
+
+    def valid_deadline?(value)
+      return false unless value.is_a?(String) && value.bytesize <= 128
+
+      fields = /\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/.match(value)
+      return false unless fields
+
+      y, m, d, h, min, sec = fields.captures.take(6).map(&:to_i)
+      y > 0 && Date.valid_date?(y, m, d, Date::GREGORIAN) && h < 24 && min < 60 && sec < 60 &&
+        (fields[7] == "Z" || (fields[8].to_i < 24 && fields[9].to_i < 60))
     end
 
     def post(url, headers, body)
@@ -115,7 +146,7 @@ module Hookstride
           connection.request(request) do |response|
             status = response.code.to_i
             # Raising within the callback prevents Net::HTTP from reading the error body.
-            raise HttpError, status unless [200, 201].include?(status)
+            raise HttpError, status unless (@v2 ? [200, 201, 202] : [200, 201]).include?(status)
 
             response.read_body do |chunk|
               if data.bytesize + chunk.bytesize > MAX_RESPONSE_BYTES

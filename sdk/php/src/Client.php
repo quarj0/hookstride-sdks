@@ -14,6 +14,7 @@ final class Client
 {
     private const MAX_RESPONSE_BYTES = 1_048_576;
     private readonly string $eventsUrl;
+    private readonly bool $v2;
     /** @var Closure(string, list<string>, string): array{int,string} */
     private readonly Closure $transport;
 
@@ -27,6 +28,7 @@ final class Client
         #[\SensitiveParameter] private readonly string $apiKey,
         string $baseUrl = 'https://api.hookstride.com',
         ?callable $transport = null,
+        ?string $apiVersion = null,
     ) {
         if (!preg_match('/\A[!-~]+\z/D', $apiKey)) {
             throw new InvalidArgumentException('A project delivery API key is required.');
@@ -40,7 +42,14 @@ final class Client
             throw new InvalidArgumentException('Base URL must be an HTTPS origin without credentials or a path.');
         }
 
-        $this->eventsUrl = rtrim($baseUrl, '/') . '/api/v1/events/';
+        if ($apiVersion !== null && !in_array($apiVersion, ['v1', 'v2'], true)) {
+            throw new InvalidArgumentException('apiVersion must be v1 or v2.');
+        }
+        $authority = strtolower(rtrim(substr($baseUrl, 8), '/'));
+        $this->v2 = $apiVersion === null
+            ? in_array($authority, ['api-dev.hookstride.com', 'api-dev.hookstride.com:443'], true)
+            : $apiVersion === 'v2';
+        $this->eventsUrl = rtrim($baseUrl, '/') . ($this->v2 ? '/api/v2/events/' : '/api/v1/events/');
         $this->transport = $transport === null
             ? self::post(...)
             : Closure::fromCallable($transport);
@@ -68,36 +77,60 @@ final class Client
             throw new InvalidArgumentException('Idempotency key must be 1–255 printable ASCII characters without spaces.');
         }
         try {
-            $body = json_encode(
-                ['endpoint' => $endpoint, 'event_type' => $eventType, 'payload' => $payload],
-                JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION,
-            );
+            $flags = JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION;
+            $encodedPayload = json_encode($payload, $flags);
+            if (strlen($encodedPayload) > ($this->v2 ? 256 : 64) * 1024) {
+                throw new InvalidArgumentException('JSON payload exceeds the selected API version limit.');
+            }
+            $body = substr(json_encode(['endpoint' => $endpoint, 'event_type' => $eventType], $flags), 0, -1)
+                . ',"payload":' . $encodedPayload . '}';
         } catch (JsonException) {
             throw new InvalidArgumentException('Payload must be valid JSON.');
         }
 
-        [$status, $response] = ($this->transport)(
-            $this->eventsUrl,
-            ['Authorization: Bearer ' . $this->apiKey, 'Content-Type: application/json',
-                'Idempotency-Key: ' . $idempotencyKey],
-            $body,
-        );
-        if ($status !== 200 && $status !== 201) {
+        $headers = ['Authorization: Bearer ' . $this->apiKey, 'Content-Type: application/json',
+            'Idempotency-Key: ' . $idempotencyKey];
+        if ($this->v2) {
+            $headers[] = 'X-Hookstride-Accept-Held-Events: 1';
+        }
+        [$status, $response] = ($this->transport)($this->eventsUrl, $headers, $body);
+        if ($status !== 200 && $status !== 201 && !($this->v2 && $status === 202)) {
             throw new HookstrideException($status);
         }
         if (strlen($response) > self::MAX_RESPONSE_BYTES) {
             throw new RuntimeException('Hookstride event response is too large.');
         }
         try {
+            // The preserving decoder can convert an enormous JSON number to a
+            // PHP string. Check receipt field types against the plain decode first.
+            $typedEvent = json_decode($response, false, 512, JSON_THROW_ON_ERROR);
             $event = json_decode($response, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
         } catch (JsonException) {
             throw new RuntimeException('Hookstride returned an invalid event response.');
         }
-        if (!$event instanceof stdClass || !is_string($event->id ?? null) || $event->id === ''
-            || !is_string($event->status ?? null) || $event->status === '') {
+        if (!$typedEvent instanceof stdClass || !is_string($typedEvent->id ?? null) || $typedEvent->id === ''
+            || !is_string($typedEvent->status ?? null) || $typedEvent->status === '') {
             throw new RuntimeException('Hookstride returned an invalid event response.');
         }
-        return ['event' => get_object_vars($event), 'created' => $status === 201];
+        if ($this->v2 && (!preg_match('/\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z/D', $event->id)
+            || !in_array($event->status, ['pending', 'delivering', 'delivered', 'failed', 'held_for_credits', 'expired_for_credits'], true))) {
+            throw new RuntimeException('Hookstride returned an invalid event response.');
+        }
+        $held = in_array($event->status, ['held_for_credits', 'expired_for_credits'], true);
+        if ((!$this->v2 && $held) || ($status === 202 && $event->status !== 'held_for_credits')
+            || ($held && ($status === 201 || !self::validDeadline($typedEvent->credit_hold_expires_at ?? null)))) {
+            throw new RuntimeException('Hookstride returned an invalid credit-hold response.');
+        }
+        return ['event' => get_object_vars($event), 'created' => $status === 201 || $status === 202];
+    }
+
+    private static function validDeadline(mixed $value): bool
+    {
+        return is_string($value) && strlen($value) <= 128
+            && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-]([0-9]{2}):([0-9]{2}))\z/D', $value, $m)
+            && checkdate((int) $m[2], (int) $m[3], (int) $m[1])
+            && (int) $m[4] < 24 && (int) $m[5] < 60 && (int) $m[6] < 60
+            && ($m[7] === 'Z' || ((int) $m[8] < 24 && (int) $m[9] < 60));
     }
 
     /** @param list<string> $headers @return array{int,string} */

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,7 @@ struct event_acceptance {
     std::string id;
     std::string status;
     bool created;
+    std::string credit_hold_expires_at;
 };
 
 class request_error : public std::runtime_error {
@@ -38,17 +40,21 @@ struct client_options {
     // Optional PEM CA bundle for this client, e.g. for local HTTPS testing.
     // TLS certificate and hostname verification always remain enabled.
     std::string ca_bundle;
+    // Production/custom HTTPS defaults to v1; canonical development defaults to v2.
+    std::optional<std::string> api_version;
 };
 
 class client {
 public:
     explicit client(std::string delivery_api_key, client_options options = {});
     event_acceptance send_event(const event_request& request) const;
+    std::string_view api_version() const noexcept { return v2_ ? "v2" : "v1"; }
 
 private:
     std::string key_;
     std::string event_url_;
     client_options options_;
+    bool v2_ = false;
 };
 
 struct delivery_headers {

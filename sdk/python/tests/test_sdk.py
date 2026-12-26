@@ -40,6 +40,98 @@ class ClientTest(unittest.TestCase):
             "Idempotency-Key": "payment-order-123",
         })
         self.assertEqual(conn.close.call_count, 2)
+        response.read.assert_called_with((1 << 20) + 1)
+
+    @patch("hookstride.HTTPSConnection")
+    def test_negotiated_hold_receipt_and_retry(self, build_connection):
+        client = Hookstride("fixture", base_url="https://api-dev.hookstride.com")
+        response = build_connection.return_value.getresponse.return_value
+        response.read.return_value = (b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits",'
+                                      b'"credit_hold_expires_at":"2026-12-22T00:00:00Z"}')
+        for code, created in ((202, True), (200, False)):
+            response.status = code
+            result = client.send_event(**REQUEST)
+            self.assertEqual(result.created, created)
+            self.assertEqual(result.event["status"], "held_for_credits")
+            self.assertEqual(result.event["credit_hold_expires_at"], "2026-12-22T00:00:00Z")
+        response.status = 202
+        response.read.return_value = b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}'
+        with self.assertRaises(ValueError):
+            client.send_event(**REQUEST)
+        response.read.return_value = b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"held_for_credits"}'
+        with self.assertRaises(ValueError):
+            client.send_event(**REQUEST)
+        response.status = 429
+        with self.assertRaises(HookstrideError) as error:
+            client.send_event(**REQUEST)
+        self.assertEqual(error.exception.status, 429)
+
+    @patch("hookstride.HTTPSConnection")
+    def test_version_selectors_and_exact_payload_caps(self, build_connection):
+        cases = [
+            ({}, "v1"),
+            ({"base_url": "https://API-DEV.HOOKSTRIDE.COM:443/"}, "v2"),
+            ({"base_url": "https://api-dev.hookstride.com:8443"}, "v1"),
+            ({"base_url": "https://api-dev.hookstride.com:0443"}, "v1"),
+            ({"base_url": "https://fixture.invalid", "api_version": "v2"}, "v2"),
+            ({"base_url": "https://api-dev.hookstride.com", "api_version": "v1"}, "v1"),
+        ]
+        conn = build_connection.return_value
+        response = conn.getresponse.return_value
+        response.status = 201
+        response.read.return_value = b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending"}'
+        for options, version in cases:
+            with self.subTest(options=options):
+                client = Hookstride("fixture", **options)
+                limit = (64 if version == "v1" else 256) * 1024
+                payload = "é" * ((limit - 2) // 2)
+                client.send_event(**(REQUEST | {"payload": payload}))
+                method, path, body, headers = conn.request.call_args.args
+                self.assertEqual(path, f"/api/{version}/events/")
+                self.assertEqual(headers.get("X-Hookstride-Accept-Held-Events"),
+                                 "1" if version == "v2" else None)
+                self.assertEqual(json.loads(body)["payload"], payload)
+                before = conn.request.call_count
+                with self.assertRaises(ValueError):
+                    client.send_event(**(REQUEST | {"payload": payload + "x"}))
+                self.assertEqual(conn.request.call_count, before)
+        before = conn.request.call_count
+        with self.assertRaises(ValueError):
+            Hookstride("fixture", api_version="v3")
+        self.assertEqual(conn.request.call_count, before)
+
+    @patch("hookstride.HTTPSConnection")
+    def test_invalid_version_receipts_fail_closed_without_second_post(self, build_connection):
+        conn = build_connection.return_value
+        response = conn.getresponse.return_value
+        held = {"id": "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", "status": "held_for_credits", "credit_hold_expires_at": "2026-12-22T00:00:00Z"}
+        cases = [
+            ("v1", 202, held), ("v1", 200, held), ("v2", 201, held),
+            ("v2", 202, held | {"status": "expired_for_credits"}),
+            ("v2", 202, held | {"credit_hold_expires_at": "2026-02-30T00:00:00Z"}),
+            ("v2", 202, held | {"credit_hold_expires_at": "2026-12-22T00:00:00"}),
+            ("v2", 200, {"id": "", "status": "pending"}),
+            ("v2", 201, {"id": "not-an-event", "status": "pending"}),
+            ("v2", 201, {"id": "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", "status": "unknown"}),
+            ("v2", 202, held | {"id": "not-an-event"}),
+            ("v2", 200, {"id": "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", "status": []}),
+        ]
+        for version, code, data in cases:
+            with self.subTest(version=version, code=code, data=data):
+                response.status = code
+                response.read.return_value = json.dumps(data).encode()
+                before = conn.request.call_count
+                with self.assertRaises((HookstrideError, ValueError)):
+                    Hookstride("fixture", api_version=version).send_event(**REQUEST)
+                self.assertEqual(conn.request.call_count, before + 1)
+        response.status = 200
+        response.read.return_value = b'{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"pending","value":NaN}'
+        with self.assertRaises(ValueError):
+            Hookstride("fixture", api_version="v2").send_event(**REQUEST)
+        response.read.return_value = json.dumps(held | {"status": "expired_for_credits"}).encode()
+        result = Hookstride("fixture", api_version="v2").send_event(**REQUEST)
+        self.assertFalse(result.created)
+        self.assertEqual(result.event["status"], "expired_for_credits")
 
     @patch("hookstride.HTTPSConnection")
     def test_rejects_redirect_and_conflict_without_reading_body(self, build_connection):

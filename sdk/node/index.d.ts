@@ -10,6 +10,7 @@ export interface EventRequest {
 export interface AcceptedEvent {
   id: string;
   status: string;
+  credit_hold_expires_at?: string | null;
   [key: string]: unknown;
 }
 export class HookstrideError extends Error {
@@ -17,7 +18,7 @@ export class HookstrideError extends Error {
   constructor(status: number);
 }
 export class Hookstride {
-  constructor(options: { apiKey: string; baseUrl?: string; fetch?: typeof globalThis.fetch });
+  constructor(options: { apiKey: string; baseUrl?: string; apiVersion?: "v1" | "v2"; fetch?: typeof globalThis.fetch });
   sendEvent(options: EventRequest): Promise<{ event: AcceptedEvent; created: boolean }>;
 }
 export interface SignatureOptions {
