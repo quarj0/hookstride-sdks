@@ -16,8 +16,7 @@ new event can consume a credit; no paid upgrade, charge, or payment is
 requested. Do not execute while the service is resetting or before the actual
 production API version is independently verified. The default witness is production v2 + development v2. Omit the
 production API-version option, so the exact reviewed SDK chooses the canonical
-production default itself. The sanitized v2 receipt records both the selected
-version and whether the selector was omitted. Both public v2 readiness endpoints
+production default itself. The development client also always omits the API-version selector, proving its canonical default on the exact wheel. The sanitized v2 receipt records both selected versions; its production invocation flag distinguishes explicit compatibility tests from the required default. The development result in this schema always comes from the unconfigured canonical development selector. Both public v2 readiness endpoints
 have been independently verified after the production cutover. Never send to
 an unavailable legacy API, and never automatically fall back.
 

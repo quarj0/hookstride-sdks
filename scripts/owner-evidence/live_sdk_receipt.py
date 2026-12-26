@@ -171,8 +171,8 @@ def funded_status(result):
 
 def run_pair(sdk, environment, api_key, destination, idempotency_key, payload, journal, production_version=SDK_DEFAULT_PRODUCTION_VERSION, production_default_invocation=False):
     origin, version = selected_origin(environment, production_version)
-    if environment == "production" and production_default_invocation:
-        require(version == SDK_DEFAULT_PRODUCTION_VERSION, "Default witness must use the pinned production default.")
+    if environment == "development" or production_default_invocation:
+        require(version == "v2", "Default release witness must use the pinned canonical v2 default.")
         client = sdk.Hookstride(api_key, base_url=origin)
     else:
         client = sdk.Hookstride(api_key, base_url=origin, api_version=version)

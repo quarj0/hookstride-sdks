@@ -13,7 +13,6 @@ import http.client
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
 import threading
 import time
 import unittest
@@ -62,9 +61,17 @@ def tls_server(mode="good"):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key); server.socket = context.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
-        origin = f"https://127.0.0.1:{server.server_address[1]}"
+        original = hookstride.Hookstride
+        def loopback_constructor(*args, **kwargs):
+            # The real SDK selects the version at the exact canonical origin
+            # before we route only this isolated test instance to loopback.
+            client = original(*args, **kwargs)
+            client._host, client._port = "127.0.0.1", server.server_address[1]
+            return client
         try:
-            with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert)}), patch.object(evidence, "ORIGINS", {"production": (origin, "v2"), "development": (origin, "v2")}):
+            with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert)}), patch.object(
+                hookstride, "Hookstride", side_effect=loopback_constructor
+            ):
                 yield requests
         finally:
             server.shutdown(); server.server_close(); thread.join()
@@ -90,25 +97,15 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(trace[0][2]["payload"], PAYLOAD)
                 self.assertNotIn(KEY, json.dumps(result)); self.assertNotIn(DEST_ID, json.dumps(result)); self.assertNotIn(IDEMPOTENCY, json.dumps(result)); self.assertNotIn(EVENT_ID, json.dumps(result)); self.assertNotIn("fixture-only", json.dumps(result))
 
-    def test_default_production_witness_omits_selector(self):
-        # Select the real canonical production default first; only then redirect
-        # the test instance's connection to the local trusted TLS fixture.
-        with tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
-            local = urlsplit(evidence.ORIGINS["production"][0])
-            original = hookstride.Hookstride
-            def loopback_constructor(*args, **kwargs):
-                client = original(*args, **kwargs)
-                self.assertEqual(client._api_version, "v2")
-                client._host, client._port = local.hostname, local.port
-                return client
-            with patch.dict(evidence.ORIGINS, {"production": ("https://api.hookstride.com", "v2")}), patch.object(
-                hookstride, "Hookstride", side_effect=loopback_constructor
-            ) as constructor:
-                result = evidence.run_pair(hookstride, "production", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v2", True)
-                self.assertNotIn("api_version", constructor.call_args.kwargs)
-            self.assertEqual(len(trace), 2)
-            self.assertEqual(trace[0][0], "/api/v2/events/")
-            self.assertEqual(result["api_version"], "v2")
+    def test_both_canonical_default_witnesses_omit_selector(self):
+        for env, canonical in evidence.ORIGINS.items():
+            with self.subTest(env=env), tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
+                result = evidence.run_pair(hookstride, env, KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v2", True)
+                self.assertEqual(hookstride.Hookstride.call_args.kwargs, {"base_url": canonical[0]})
+                self.assertEqual(len(trace), 2)
+                self.assertEqual(trace[0][0], "/api/v2/events/")
+                self.assertEqual(trace[0][3], "1")
+                self.assertEqual(result["api_version"], "v2")
 
     def test_explicit_production_v2_witness_cannot_claim_default_invocation(self):
         results = []
