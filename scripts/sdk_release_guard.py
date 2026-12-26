@@ -244,10 +244,18 @@ def validate_live_v2_health():
         request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Hookstride-SDK-release-preflight", "Cache-Control": "no-cache"})
         try:
             with urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({})).open(request, timeout=15) as response:
-                require(response.status == 200 and response.geturl() == url and response.headers.get("X-Hookstride-Data-Plane") == "go", "Canonical API v2 readiness is not verified.")
-                body = response.read(8193)
-                require(len(body) <= 8192 and json.loads(body) == {"status": "ok", "runtime": "go", "api_version": "v2"}, "Canonical API v2 readiness receipt is invalid.")
-        except (urllib.error.URLError, ValueError):
+                require(response.status == 200 and response.geturl() == url, "Canonical API v2 readiness is not verified.")
+                raw = response.read(8193)
+                require(len(raw) <= 8192, "Canonical API v2 readiness receipt is invalid.")
+                body = json.loads(raw)
+                marker = response.headers.get("X-Hookstride-Data-Plane")
+                # Phase 1 removes the external implementation header; phase 2
+                # removes the runtime field after compatible clients ship.
+                # Only fixed canonical TLS origins are contacted in either phase.
+                require(body in ({"status": "ok", "runtime": "go", "api_version": "v2"},
+                                 {"status": "ok", "api_version": "v2"}) and marker in (None, "go"),
+                        "Canonical API v2 readiness receipt is invalid.")
+        except (urllib.error.URLError, ValueError, RecursionError):
             raise RuntimeError("Canonical production/development API v2 readiness is not verified.") from None
 
 
