@@ -21,10 +21,13 @@ Download the artifact named `sdk-release-51953949423-1` from the successful
 owner dispatch on GitHub Actions. The expected package SHA-256 manifest is
 `42d1cbe8bed482264643095d1d5ffa87f3d9b3c8b2e1d7ba8efbb112642d8e3a`.
 Verify it in the artifact directory using `sha256sum -c SHA256SUMS`. The
-Python wheel's SHA-256 is pinned in the helper; it imports the actual wheel
-without installing another version. Use a fresh Python 3.11+ process and
+Python wheel's SHA-256 is pinned in the helper; it imports a process-private
+read-only copy of the exact verified bytes without installing another version. Use a fresh Python 3.11+ process and
 local terminal. Avoid loading third-party site packages or environment
-customizations:
+customizations. The live action refuses ambient `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `SSLKEYLOGFILE` or HTTP(S)/ALL proxy overrides; use system TLS
+trust and a direct connection in a fresh local terminal.
+The private journal is durably created on a POSIX filesystem before any POST.
 
 ```sh
 python -I scripts/owner-evidence/live_sdk_receipt.py \
@@ -47,8 +50,8 @@ It records actual HTTP response statuses from the reviewed SDK transport.
 No replay, redirects, auto retries, fallback, exhausted-credit experiment or
 arbitrary receiver URL. Signed receiver delivery is separate from acceptance.
 
-The private journal is created with mode 0600 and no overwrite, before any
-request. It contains synthetic nonce/data, destination ID, stable key and
+The private journal is created with mode 0600 and no overwrite, with its parent
+directory entry and initial record synchronized to disk before any request. It contains synthetic nonce/data, destination ID, stable key and
 recorded event ID solely for owner-local reconciliation. **Never upload the
 journal.** On any failure, timeout or ambiguous response, the helper stops;
 do not rerun blindly or generate a replacement key. Inspect the private

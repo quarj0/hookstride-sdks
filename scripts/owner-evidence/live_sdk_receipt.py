@@ -19,6 +19,8 @@ import pathlib
 import re
 import ssl
 import sys
+import tempfile
+import warnings
 import uuid
 
 COMMIT = "614b1d4ef5fd6e4101a80eab77ecd8fba1fb2686"
@@ -48,16 +50,31 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@contextlib.contextmanager
 def load_reviewed_wheel(path):
-    path = pathlib.Path(path).resolve(strict=True)
-    require(path.name == "hookstride-0.2.0-py3-none-any.whl" and path.is_file() and path.stat().st_size <= 4 * 1024 * 1024,
-            "Use the exact reviewed Python 0.2.0 wheel from owner validation run 51953949423.")
-    require(sha256(path.read_bytes()) == WHEEL_SHA256, "Reviewed wheel SHA-256 does not match; no request was sent.")
+    path = pathlib.Path(path)
+    require(path.name == "hookstride-0.2.0-py3-none-any.whl", "Use the exact reviewed Python 0.2.0 wheel from owner validation run 51953949423.")
+    # Hash the bounded bytes once; import a private read-only copy of those
+    # exact verified bytes, never the caller's mutable path after verification.
+    limit = 4 * 1024 * 1024
+    with path.open("rb") as original:
+        verified_bytes = original.read(limit + 1)
+    require(0 < len(verified_bytes) <= limit and sha256(verified_bytes) == WHEEL_SHA256,
+            "Reviewed wheel SHA-256 does not match; no request was sent.")
     require("hookstride" not in sys.modules, "Start a fresh Python process; do not preload an SDK.")
-    sys.path.insert(0, str(path))
-    module = importlib.import_module("hookstride")
-    require(str(module.__file__).startswith(str(path) + "/"), "SDK did not load from the exact verified wheel.")
-    return module
+    with tempfile.TemporaryDirectory(prefix="hookstride-reviewed-sdk-") as directory:
+        copy = pathlib.Path(directory) / path.name
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        with os.fdopen(fd, "wb") as file:
+            file.write(verified_bytes); file.flush(); os.fsync(file.fileno())
+        sys.path.insert(0, str(copy))
+        try:
+            module = importlib.import_module("hookstride")
+            require(str(module.__file__).startswith(str(copy) + os.sep), "SDK did not load from the exact verified wheel.")
+            yield module
+        finally:
+            sys.path.remove(str(copy))
+            sys.modules.pop("hookstride", None)
 
 
 def owned_destination(value):
@@ -73,6 +90,17 @@ def owned_destination(value):
 def open_private_new(path):
     # No reuse, symlink overwrite, or replacing an existing evidence/journal.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # Durably persist the directory entry before any live send. A file fsync
+    # alone cannot guarantee that a newly created journal survives power loss.
+    try:
+        parent_fd = os.open(pathlib.Path(path).parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+    except BaseException:
+        os.close(fd)
+        raise
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
@@ -101,7 +129,7 @@ def observe_sdk_transport(sdk):
             return super().request(method, url, *args, **kwargs)
 
         def connect(self):
-            require(self._context.check_hostname and self._context.verify_mode == ssl.CERT_REQUIRED,
+            require(self._tunnel_host is None and self._context.check_hostname and self._context.verify_mode == ssl.CERT_REQUIRED,
                     "The SDK TLS verifier is not in its required secure mode.")
             super().connect()
             require(self.sock is not None and self.sock.getpeercert(), "No verified HTTPS peer certificate.")
@@ -126,6 +154,11 @@ def funded_status(result):
     require(isinstance(event, dict) and isinstance(event.get("id"), str) and event["id"] and
             isinstance(event.get("status"), str) and event["status"].lower() in FUNDED_STATES,
             "The event did not receive a funded acceptance receipt. Stop and inspect your private journal.")
+    try:
+        canonical = str(uuid.UUID(event["id"])) == event["id"]
+    except ValueError:
+        canonical = False
+    require(canonical, "Acceptance evidence did not include a canonical event UUID; stop and reconcile.")
     return event["id"], event["status"].lower()
 
 
@@ -173,7 +206,8 @@ def validate_receipt(value):
     require(type(value) is dict and set(value) == {"schema", "sdk_commit", "sdk_version", "sdk_wheel_sha256", "sdk_validation_run", "owner_validation_run", "generated_at", "results", "no_automatic_retries", "no_replay"}, "Unexpected receipt fields.")
     require(value["schema"] == "hookstride-sdk-live-acceptance-v1" and value["sdk_commit"] == COMMIT and
             value["sdk_version"] == VERSION and value["sdk_wheel_sha256"] == WHEEL_SHA256 and
-            value["sdk_validation_run"] == VALIDATION_RUN and value["owner_validation_run"] == BUILD_RUN and
+            type(value["sdk_validation_run"]) is int and value["sdk_validation_run"] == VALIDATION_RUN and
+            type(value["owner_validation_run"]) is int and value["owner_validation_run"] == BUILD_RUN and
             value["no_automatic_retries"] is True and value["no_replay"] is True and valid_timestamp(value["generated_at"]), "Wrong reviewed release receipt identity.")
     require(type(value["results"]) is list and len(value["results"]) == 2, "Expected two environment results.")
     seen = set()
@@ -182,11 +216,11 @@ def validate_receipt(value):
         env = result["environment"]
         require(type(env) is str and env in ORIGINS and env not in seen, "Invalid or duplicate environment receipt.")
         seen.add(env)
-        require((result["api_origin"], result["api_version"]) == ORIGINS[env] and result["initial_http_status"] == 201 and
-                result["duplicate_http_status"] == 200 and type(result["initial_state"]) is str and result["initial_state"] in FUNDED_STATES and
+        require((result["api_origin"], result["api_version"]) == ORIGINS[env] and type(result["initial_http_status"]) is int and result["initial_http_status"] == 201 and
+                type(result["duplicate_http_status"]) is int and result["duplicate_http_status"] == 200 and type(result["initial_state"]) is str and result["initial_state"] in FUNDED_STATES and
                 type(result["duplicate_state"]) is str and result["duplicate_state"] in FUNDED_STATES and result["same_event_id"] is True and
                 result["same_idempotency_key_and_data"] is True and type(result["event_id_sha256"]) is str and
-                re.fullmatch(r"[0-9a-f]{64}", result["event_id_sha256"]) and result["https_posts_observed"] == 2 and
+                re.fullmatch(r"[0-9a-f]{64}", result["event_id_sha256"]) and type(result["https_posts_observed"]) is int and result["https_posts_observed"] == 2 and
                 type(result["tls_protocols"]) is list and 1 <= len(result["tls_protocols"]) <= 2 and
                 all(p in ("TLSv1.2", "TLSv1.3") for p in result["tls_protocols"]) and
                 valid_timestamp(result["started_at"]) and valid_timestamp(result["finished_at"]) and
@@ -195,6 +229,19 @@ def validate_receipt(value):
         require(proof is None or (type(proof) is dict and set(proof) == {"verified", "verified_at", "same_event_and_synthetic_payload"} and
                 proof["verified"] is True and valid_timestamp(proof["verified_at"]) and proof["same_event_and_synthetic_payload"] is True), "Unexpected receiver evidence.")
     return value
+
+
+def run_plans(sdk, keys, plans, journal_path):
+    with open_private_new(journal_path) as journal:
+        journal_record(journal, {"sdk_commit": COMMIT, "created_at": now(), "plans": plans})
+        return [run_pair(sdk, env, keys[env], plans[env]["destination"], plans[env]["idempotency_key"], plans[env]["payload"], journal) for env in ORIGINS]
+
+
+def require_system_tls():
+    # Python isolated mode does not ignore OpenSSL ambient trust overrides.
+    # A local synthetic CA must never become live canonical TLS evidence.
+    require(not any(os.environ.get(var) for var in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")),
+            "Use a fresh terminal with system TLS trust and no CA, proxy or TLS key logging overrides.")
 
 
 def write_receipt(path, value):
@@ -238,6 +285,18 @@ def verify_receiver(sdk, receipt, journal_path, environment, capture_path, signi
     return receipt
 
 
+def secret_prompt(label):
+    require(sys.stdin.isatty(), "Use a local interactive terminal for secrets; never paste credentials into chat or command arguments.")
+    # getpass issues GetPassWarning before its echoing fallback. Abort rather
+    # than ever permit a project key or signing secret to be echoed.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(label)
+        except getpass.GetPassWarning:
+            raise EvidenceError("Secure hidden terminal input unavailable; no credential was accepted.") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", required=True, type=pathlib.Path)
@@ -255,33 +314,29 @@ def main():
     receiver.add_argument("--capture", required=True, type=pathlib.Path)
     receiver.add_argument("--output", required=True, type=pathlib.Path)
     args = parser.parse_args()
-    def secret_prompt(label):
-        require(sys.stdin.isatty(), "Use a local interactive terminal for secrets; never paste credentials into chat or command arguments.")
-        return getpass.getpass(label)
     try:
-        sdk = load_reviewed_wheel(args.wheel)
-        if args.action == "verify-receiver":
-            receipt = validate_receipt(read_private_json(args.receipt, 64 * 1024))
-            secret = secret_prompt("Receiver signing secret (local; never echoed): ")
-            write_receipt(args.output, verify_receiver(sdk, receipt, args.journal, args.environment, args.capture, secret))
+        with load_reviewed_wheel(args.wheel) as sdk:
+            if args.action == "verify-receiver":
+                receipt = validate_receipt(read_private_json(args.receipt, 64 * 1024))
+                secret = secret_prompt("Receiver signing secret (local; never echoed): ")
+                write_receipt(args.output, verify_receiver(sdk, receipt, args.journal, args.environment, args.capture, secret))
+                return 0
+            require_system_tls()
+            require(args.journal.resolve() != args.receipt.resolve() and not args.journal.exists() and not args.receipt.exists(),
+                    "Use new separate journal and receipt paths. Never repeat an uncertain test with a new key.")
+            require(args.production_destination != args.development_destination, "Select separate disposable receivers for production and development.")
+            # Only explicit owned-project credentials are used. The script never
+            # registers a destination, creates a new project, changes billing or replays.
+            print("This test may consume one credit per accepted synthetic event in a dedicated funded test project. It sends exactly two new events total and one deliberate duplicate of each; it never retries an uncertain request.")
+            keys = {env: os.environ.get(f"HOOKSTRIDE_{env.upper()}_API_KEY") or secret_prompt(f"{env} project delivery API key (local; never echoed): ") for env in ORIGINS}
+            require(all(keys.values()) and keys["production"] != keys["development"], "Separate scoped project API keys are required.")
+            plans = {env: {"destination": getattr(args, env + "_destination"), "idempotency_key": "sdk-release-evidence:" + uuid.uuid4().hex,
+                           "payload": {"sdk_acceptance": True, "nonce": uuid.uuid4().hex}} for env in ORIGINS}
+            results = run_plans(sdk, keys, plans, args.journal)
+            write_receipt(args.receipt, {"schema": "hookstride-sdk-live-acceptance-v1", "sdk_commit": COMMIT, "sdk_version": VERSION,
+                "sdk_wheel_sha256": WHEEL_SHA256, "sdk_validation_run": VALIDATION_RUN, "owner_validation_run": BUILD_RUN,
+                "generated_at": now(), "results": results, "no_automatic_retries": True, "no_replay": True})
             return 0
-        require(args.journal.resolve() != args.receipt.resolve() and not args.journal.exists() and not args.receipt.exists(),
-                "Use new separate journal and receipt paths. Never repeat an uncertain test with a new key.")
-        require(args.production_destination != args.development_destination, "Select separate disposable receivers for production and development.")
-        # Only explicit owned-project credentials are used. The script never
-        # registers a destination, creates a new project, changes billing or replays.
-        print("This test may consume one credit per accepted synthetic event in a dedicated funded test project. It sends exactly two new events total and one deliberate duplicate of each; it never retries an uncertain request.")
-        keys = {env: os.environ.get(f"HOOKSTRIDE_{env.upper()}_API_KEY") or secret_prompt(f"{env} project delivery API key (local; never echoed): ") for env in ORIGINS}
-        require(all(keys.values()) and keys["production"] != keys["development"], "Separate scoped project API keys are required.")
-        plans = {env: {"destination": getattr(args, env + "_destination"), "idempotency_key": "sdk-release-evidence:" + uuid.uuid4().hex,
-                       "payload": {"sdk_acceptance": True, "nonce": uuid.uuid4().hex}} for env in ORIGINS}
-        with open_private_new(args.journal) as journal:
-            journal_record(journal, {"sdk_commit": COMMIT, "created_at": now(), "plans": plans})
-            results = [run_pair(sdk, env, keys[env], plans[env]["destination"], plans[env]["idempotency_key"], plans[env]["payload"], journal) for env in ORIGINS]
-        write_receipt(args.receipt, {"schema": "hookstride-sdk-live-acceptance-v1", "sdk_commit": COMMIT, "sdk_version": VERSION,
-            "sdk_wheel_sha256": WHEEL_SHA256, "sdk_validation_run": VALIDATION_RUN, "owner_validation_run": BUILD_RUN,
-            "generated_at": now(), "results": results, "no_automatic_retries": True, "no_replay": True})
-        return 0
     except EvidenceError as error:
         print(str(error), file=sys.stderr)
     except (Exception, KeyboardInterrupt):

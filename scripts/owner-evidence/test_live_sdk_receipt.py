@@ -8,12 +8,16 @@ import json
 import os
 import pathlib
 import ssl
+import socket
+import http.client
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import warnings
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -45,10 +49,14 @@ def tls_server(mode="good"):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 requests.append((self.path, self.headers["Idempotency-Key"], json.loads(body), self.headers.get("X-Hookstride-Accept-Held-Events"), self.headers.get("Authorization")))
-                status = 429 if mode == "first-rate" else 201 if len(requests) == 1 else 200
+                if mode == "drop":
+                    self.connection.shutdown(socket.SHUT_RDWR); self.connection.close(); self.close_connection = True; return
+                status = 429 if mode == "first-rate" else 307 if mode == "redirect" else 201 if len(requests) == 1 else 200
                 id_value = "33333333-3333-4333-8333-333333333333" if mode == "different-duplicate" and len(requests) == 2 else EVENT_ID
                 result = json.dumps({"id": id_value, "status": "pending"}).encode()
-                self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Connection", "close"); self.send_header("Content-Length", str(len(result))); self.end_headers(); self.wfile.write(result)
+                self.send_response(status)
+                if status == 307: self.send_header("Location", "/unexpected-redirect/")
+                self.send_header("Content-Type", "application/json"); self.send_header("Connection", "close"); self.send_header("Content-Length", str(len(result))); self.end_headers(); self.wfile.write(result)
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key); server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -85,6 +93,23 @@ class EvidenceTests(unittest.TestCase):
                 evidence.run_pair(hookstride, "production", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal)
             self.assertEqual(len(trace), 1)
 
+    def test_redirect_and_uncertain_drop_stop_single_post(self):
+        for mode, error in (("redirect", hookstride.HookstrideError), ("drop", (OSError, http.client.HTTPException))):
+            with self.subTest(mode=mode), tls_server(mode) as trace, tempfile.TemporaryFile(mode="w+") as journal:
+                with self.assertRaises(error): evidence.run_pair(hookstride, "development", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal)
+                self.assertEqual(len(trace), 1); self.assertEqual(trace[0][0], "/api/v2/events/")
+
+    def test_directory_fsync_failure_prevents_any_send(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(evidence.os, "fsync", side_effect=OSError("synthetic sync failed")), patch.object(evidence, "run_pair") as send:
+            with self.assertRaises(OSError): evidence.run_plans(hookstride, {}, {}, pathlib.Path(tmp) / "private.jsonl")
+            send.assert_not_called()
+
+    def test_live_action_rejects_ambient_ca_or_tls_key_logging(self):
+        with patch.dict(os.environ, {}, clear=True): evidence.require_system_tls()
+        for var in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "all_proxy"):
+            with self.subTest(var=var), patch.dict(os.environ, {var: "synthetic-example"}, clear=True), self.assertRaises(evidence.EvidenceError):
+                evidence.require_system_tls()
+
     def test_wrong_duplicate_id_never_sends_third(self):
         with tls_server("different-duplicate") as trace, tempfile.TemporaryFile(mode="w+") as journal:
             with self.assertRaises(evidence.EvidenceError):
@@ -117,11 +142,45 @@ class EvidenceTests(unittest.TestCase):
             self.assertLess(final.stat().st_size, 64 * 1024)
             self.assertNotIn(secret, final.read_text()); self.assertNotIn(signature, final.read_text()); self.assertNotIn(EVENT_ID, final.read_text())
             with self.assertRaises(evidence.EvidenceError): evidence.write_receipt(pathlib.Path(tmp) / "bad.json", data | {"secret": secret})
+            for key, value in (("initial_http_status", 201.0), ("duplicate_http_status", 200.0), ("https_posts_observed", 2.0)):
+                bad = data | {"results": [data["results"][0] | {key: value}, data["results"][1]]}
+                with self.assertRaises(evidence.EvidenceError): evidence.validate_receipt(bad)
+
+    def test_verified_wheel_private_copy_survives_original_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "hookstride-0.2.0-py3-none-any.whl"
+            with zipfile.ZipFile(path, "w") as archive: archive.writestr("hookstride/__init__.py", "VERIFIED = True\n")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.dict(sys.modules, {}, clear=False), patch.object(evidence, "WHEEL_SHA256", digest):
+                del sys.modules["hookstride"]
+                with evidence.load_reviewed_wheel(path) as module:
+                    copy = pathlib.Path(str(module.__file__).split(".whl/")[0] + ".whl")
+                    self.assertNotEqual(copy, path)
+                    self.assertEqual(copy.stat().st_mode & 0o777, 0o400)
+                    path.write_bytes(b"changed caller file")
+                    self.assertTrue(module.VERIFIED)
+                    self.assertEqual(hashlib.sha256(copy.read_bytes()).hexdigest(), digest)
+                self.assertFalse(copy.exists())
+
+    def test_getpass_warning_never_enters_echo_fallback(self):
+        def warning(_):
+            warnings.warn("fixture echo fallback", evidence.getpass.GetPassWarning)
+            self.fail("Echo fallback proceeded")
+        with patch.object(evidence.sys.stdin, "isatty", return_value=True), patch.object(evidence.getpass, "getpass", side_effect=warning), self.assertRaises(evidence.EvidenceError):
+            evidence.secret_prompt("fixture prompt")
+        with patch.object(evidence.sys.stdin, "isatty", return_value=False), patch.object(evidence.getpass, "getpass") as prompt:
+            with self.assertRaises(evidence.EvidenceError): evidence.secret_prompt("fixture prompt")
+            prompt.assert_not_called()
+
+    def test_canonical_uuid_required_in_evidence_only(self):
+        with self.assertRaises(evidence.EvidenceError): evidence.funded_status(hookstride.SendResult({"id": "legacy-opaque", "status": "PENDING"}, True))
+        self.assertEqual(evidence.funded_status(hookstride.SendResult({"id": EVENT_ID, "status": "PENDING"}, True)), (EVENT_ID, "pending"))
 
     def test_wrong_wheel_rejected_before_import(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "hookstride-0.2.0-py3-none-any.whl"; path.write_bytes(b"not reviewed")
-            with self.assertRaises(evidence.EvidenceError): evidence.load_reviewed_wheel(path)
+            with self.assertRaises(evidence.EvidenceError):
+                with evidence.load_reviewed_wheel(path): self.fail("Unexpected unverified wheel import")
 
 
 if __name__ == "__main__": unittest.main()
