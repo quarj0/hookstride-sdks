@@ -39,9 +39,10 @@ Use a project delivery API key and a destination from that project. Acceptance i
 
 ## API version selection
 
-The default production origin uses API v1. Setting Config.BaseURL to
-`https://api-dev.hookstride.com` selects API v2. Other HTTPS origins default
-to v1 unless you call the additive constructor:
+The candidate defaults to API v2 for canonical production and development.
+Production use and publication wait for verified v2 cutover. Existing published
+v0.1.0 is unchanged. Other HTTPS origins default to v1 unless you call the
+additive constructor:
 
 ```go
 dev, err := hookstride.NewWithAPIVersion(hookstride.Config{

@@ -13,6 +13,7 @@ import http.client
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 import threading
 import time
 import unittest
@@ -63,18 +64,18 @@ def tls_server(mode="good"):
         thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
         origin = f"https://127.0.0.1:{server.server_address[1]}"
         try:
-            with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert)}), patch.object(evidence, "ORIGINS", {"production": (origin, "v1"), "development": (origin, "v2")}):
+            with patch.dict(os.environ, {"SSL_CERT_FILE": str(cert)}), patch.object(evidence, "ORIGINS", {"production": (origin, "v2"), "development": (origin, "v2")}):
                 yield requests
         finally:
             server.shutdown(); server.server_close(); thread.join()
 
 
-def receipt(results, production_version="v1"):
+def receipt(results, production_version="v2"):
     return {"schema": "hookstride-sdk-live-acceptance-v2", "sdk_commit": evidence.COMMIT, "sdk_version": evidence.VERSION,
             "sdk_wheel_sha256": evidence.WHEEL_SHA256, "sdk_validation_run": evidence.VALIDATION_RUN,
             "owner_validation_run": evidence.BUILD_RUN, "generated_at": evidence.now(), "results": results,
             "no_automatic_retries": True, "no_replay": True, "production_api_version": production_version,
-            "sdk_default_production_api_version": "v1", "production_witness_matches_sdk_default": production_version == "v1",
+            "sdk_default_production_api_version": "v2", "production_witness_matches_sdk_default": production_version == "v2",
             "production_default_invocation": False}
 
 
@@ -82,7 +83,7 @@ class EvidenceTests(unittest.TestCase):
     def test_verified_tls_201_and_same_key_200_both_versions(self):
         for env, version in (("production", "v1"), ("development", "v2")):
             with self.subTest(env=env), tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
-                result = evidence.run_pair(hookstride, env, KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal)
+                result = evidence.run_pair(hookstride, env, KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v1")
                 self.assertEqual((result["initial_http_status"], result["duplicate_http_status"], result["https_posts_observed"]), (201, 200, 2))
                 self.assertEqual(len(trace), 2); self.assertEqual(trace[0], trace[1]); self.assertEqual(trace[0][0], f"/api/{version}/events/")
                 self.assertEqual(trace[0][3], "1" if version == "v2" else None)
@@ -90,16 +91,26 @@ class EvidenceTests(unittest.TestCase):
                 self.assertNotIn(KEY, json.dumps(result)); self.assertNotIn(DEST_ID, json.dumps(result)); self.assertNotIn(IDEMPOTENCY, json.dumps(result)); self.assertNotIn(EVENT_ID, json.dumps(result)); self.assertNotIn("fixture-only", json.dumps(result))
 
     def test_default_production_witness_omits_selector(self):
+        # Select the real canonical production default first; only then redirect
+        # the test instance's connection to the local trusted TLS fixture.
         with tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
+            local = urlsplit(evidence.ORIGINS["production"][0])
             original = hookstride.Hookstride
-            with patch.object(hookstride, "Hookstride", wraps=original) as constructor:
-                result = evidence.run_pair(hookstride, "production", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v1", True)
+            def loopback_constructor(*args, **kwargs):
+                client = original(*args, **kwargs)
+                self.assertEqual(client._api_version, "v2")
+                client._host, client._port = local.hostname, local.port
+                return client
+            with patch.dict(evidence.ORIGINS, {"production": ("https://api.hookstride.com", "v2")}), patch.object(
+                hookstride, "Hookstride", side_effect=loopback_constructor
+            ) as constructor:
+                result = evidence.run_pair(hookstride, "production", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v2", True)
                 self.assertNotIn("api_version", constructor.call_args.kwargs)
             self.assertEqual(len(trace), 2)
-            self.assertEqual(trace[0][0], "/api/v1/events/")
-            self.assertEqual(result["api_version"], "v1")
+            self.assertEqual(trace[0][0], "/api/v2/events/")
+            self.assertEqual(result["api_version"], "v2")
 
-    def test_explicit_production_v2_witness_does_not_claim_default_v2(self):
+    def test_explicit_production_v2_witness_cannot_claim_default_invocation(self):
         results = []
         for env in evidence.ORIGINS:
             with tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
@@ -110,9 +121,12 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(trace[0][3], "1")
             result["api_origin"] = evidence.ORIGINS[env][0]; results.append(result)
         value = receipt(results, "v2")
-        self.assertFalse(evidence.validate_receipt(value)["production_witness_matches_sdk_default"])
-        with self.assertRaises(evidence.EvidenceError): evidence.validate_receipt(value | {"production_witness_matches_sdk_default": True})
-        with self.assertRaises(evidence.EvidenceError): evidence.validate_receipt(value | {"production_api_version": "v1"})
+        self.assertTrue(evidence.validate_receipt(value)["production_witness_matches_sdk_default"])
+        self.assertFalse(evidence.validate_receipt(value)["production_default_invocation"])
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.validate_receipt(value | {"production_witness_matches_sdk_default": False})
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.validate_receipt(value | {"production_api_version": "v1"})
 
     def test_failed_initial_response_stops_single_post(self):
         with tls_server("first-rate") as trace, tempfile.TemporaryFile(mode="w+") as journal:
@@ -148,7 +162,7 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal_path = pathlib.Path(tmp) / "journal.jsonl"
             with evidence.open_private_new(journal_path) as journal:
-                evidence.journal_record(journal, {"sdk_commit": evidence.COMMIT, "plans": {"production": {"payload": PAYLOAD}, "development": {"payload": PAYLOAD}}})
+                evidence.journal_record(journal, {"sdk_commit": evidence.COMMIT, "production_api_version": "v2", "production_default_invocation": False, "plans": {"production": {"payload": PAYLOAD}, "development": {"payload": PAYLOAD}}})
                 for env in evidence.ORIGINS:
                     with tls_server() as trace:
                         result = evidence.run_pair(hookstride, env, KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal)

@@ -23,14 +23,14 @@ import tempfile
 import warnings
 import uuid
 
-COMMIT = "614b1d4ef5fd6e4101a80eab77ecd8fba1fb2686"
-VALIDATION_RUN = 51953237543
-BUILD_RUN = 51953949423
-WHEEL_SHA256 = "948f3342b6c07cce4f6d905f2c655833f1771ec39b983cb33c4f9e74d8578107"
+COMMIT = "87c16f5c9aab39622cbb3b44f1ae0810c4ed0d21"
+VALIDATION_RUN = 51978847150
+BUILD_RUN = 51979072097
+WHEEL_SHA256 = "8690b69fce797bc92bcf7f749f0c6560797d1ef1ff73c8dee425f9c7645bd144"
 VERSION = "0.2.0"
 EVENT_TYPE = "hookstride.sdk.release_acceptance"
-ORIGINS = {"production": ("https://api.hookstride.com", "v1"), "development": ("https://api-dev.hookstride.com", "v2")}
-SDK_DEFAULT_PRODUCTION_VERSION = "v1"  # exact currently reviewed wheel, not a deployment claim
+ORIGINS = {"production": ("https://api.hookstride.com", "v2"), "development": ("https://api-dev.hookstride.com", "v2")}
+SDK_DEFAULT_PRODUCTION_VERSION = "v2"  # exact currently reviewed wheel, not a deployment claim
 
 
 def selected_origin(environment, production_version):
@@ -60,7 +60,7 @@ def sha256(data):
 @contextlib.contextmanager
 def load_reviewed_wheel(path):
     path = pathlib.Path(path)
-    require(path.name == "hookstride-0.2.0-py3-none-any.whl", "Use the exact reviewed Python 0.2.0 wheel from owner validation run 51953949423.")
+    require(path.name == "hookstride-0.2.0-py3-none-any.whl", "Use the exact reviewed Python 0.2.0 wheel from owner validation run 51979072097.")
     # Hash the bounded bytes once; import a private read-only copy of those
     # exact verified bytes, never the caller's mutable path after verification.
     limit = 4 * 1024 * 1024
@@ -169,7 +169,7 @@ def funded_status(result):
     return event["id"], event["status"].lower()
 
 
-def run_pair(sdk, environment, api_key, destination, idempotency_key, payload, journal, production_version="v1", production_default_invocation=False):
+def run_pair(sdk, environment, api_key, destination, idempotency_key, payload, journal, production_version=SDK_DEFAULT_PRODUCTION_VERSION, production_default_invocation=False):
     origin, version = selected_origin(environment, production_version)
     if environment == "production" and production_default_invocation:
         require(version == SDK_DEFAULT_PRODUCTION_VERSION, "Default witness must use the pinned production default.")
@@ -248,7 +248,7 @@ def validate_receipt(value):
     return value
 
 
-def run_plans(sdk, keys, plans, journal_path, production_version="v1", production_default_invocation=False):
+def run_plans(sdk, keys, plans, journal_path, production_version=SDK_DEFAULT_PRODUCTION_VERSION, production_default_invocation=False):
     with open_private_new(journal_path) as journal:
         journal_record(journal, {"sdk_commit": COMMIT, "production_api_version": production_version, "production_default_invocation": production_default_invocation, "created_at": now(), "plans": plans})
         return [run_pair(sdk, env, keys[env], plans[env]["destination"], plans[env]["idempotency_key"], plans[env]["payload"], journal, production_version, production_default_invocation) for env in ORIGINS]
@@ -283,7 +283,7 @@ def verify_receiver(sdk, receipt, journal_path, environment, capture_path, signi
         journal_data = journal_file.read(32 * 1024 + 1)
     require(len(journal_data) <= 32 * 1024, "Private journal is oversized.")
     entries = [json.loads(line) for line in journal_data.splitlines()]
-    require(entries and entries[0].get("sdk_commit") == COMMIT and entries[0].get("production_api_version", "v1") == receipt["production_api_version"] and
+    require(entries and entries[0].get("sdk_commit") == COMMIT and entries[0].get("production_api_version") == receipt["production_api_version"] and
             entries[0].get("production_default_invocation", False) is receipt["production_default_invocation"],
             "Journal does not match the exact SDK commit and chosen production API version.")
     accepted = [entry for entry in entries if entry.get("phase") == "duplicate_verified" and entry.get("environment") == environment]

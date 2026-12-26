@@ -15,18 +15,18 @@ test("sends the documented request and distinguishes initial acceptance and idem
     payload: { amount: 250 }, idempotencyKey: "payment-order-123" };
   let count = 0;
   const client = new Hookstride({ apiKey: "test-api-key", fetch: async (url, init) => {
-    assert.equal(url, "https://api.hookstride.com/api/v1/events/");
+    assert.equal(url, "https://api.hookstride.com/api/v2/events/");
     assert.equal(init.method, "POST");
     assert.equal(init.redirect, "error");
     assert(init.signal instanceof AbortSignal);
     assert.deepEqual(init.headers, { Authorization: "Bearer test-api-key",
-      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123" });
+      "Content-Type": "application/json", "Idempotency-Key": "payment-order-123", "X-Hookstride-Accept-Held-Events": "1" });
     assert.deepEqual(JSON.parse(init.body), { endpoint: "destination-id",
       event_type: "payment.completed", payload: { amount: 250 } });
-    return Response.json({ id: "event", status: "PENDING" }, { status: count++ ? 200 : 201 });
+    return Response.json({ id: "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", status: "pending" }, { status: count++ ? 200 : 201 });
   } });
-  assert.deepEqual(await client.sendEvent(request), { event: { id: "event", status: "PENDING" }, created: true });
-  assert.deepEqual(await client.sendEvent(request), { event: { id: "event", status: "PENDING" }, created: false });
+  assert.deepEqual(await client.sendEvent(request), { event: { id: "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", status: "pending" }, created: true });
+  assert.deepEqual(await client.sendEvent(request), { event: { id: "9e2f00b1-a3c4-4e44-a431-e0de7bc73a11", status: "pending" }, created: false });
 });
 
 test("negotiates 202 held receipts and preserves idempotency and rejection", async () => {
@@ -50,7 +50,12 @@ test("negotiates 202 held receipts and preserves idempotency and rejection", asy
 test("dual-version defaults, explicit override, and exact UTF-8 payload caps", async () => {
   const input = { endpoint: "dest", eventType: "test", idempotencyKey: "one" };
   for (const [options, version] of [
-    [{}, "v1"],
+    [{}, "v2"],
+    [{baseUrl: "https://API.HOOKSTRIDE.COM:443/"}, "v2"],
+    [{baseUrl: "https://api.hookstride.com:8443"}, "v1"],
+    [{baseUrl: "https://api.hookstride.com:0443"}, "v1"],
+    [{baseUrl: "https://%61pi.hookstride.com"}, "v1"],
+    [{apiVersion: "v1"}, "v1"],
     [{baseUrl: "https://API-DEV.HOOKSTRIDE.COM:443/"}, "v2"],
     [{baseUrl: "https://api-dev.hookstride.com:8443"}, "v1"],
     [{baseUrl: "https://api-dev.hookstride.com:0443"}, "v1"],

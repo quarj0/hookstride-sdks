@@ -77,11 +77,13 @@ public final class HookstrideClient {
             throw new IllegalArgumentException("Origin must be HTTPS with no credentials, path, query or fragment.");
         }
         this.apiKey = apiKey;
-        // Only the exact canonical development origin selects v2 by default.
+        // Only the exact canonical production or development origin selects v2 by default.
         String authority = origin.getRawAuthority();
-        boolean canonicalDev = "api-dev.hookstride.com".equalsIgnoreCase(authority) ||
+        boolean canonicalHookstride = "api.hookstride.com".equalsIgnoreCase(authority) ||
+                "api.hookstride.com:443".equalsIgnoreCase(authority) ||
+                "api-dev.hookstride.com".equalsIgnoreCase(authority) ||
                 "api-dev.hookstride.com:443".equalsIgnoreCase(authority);
-        this.apiVersion = apiVersion != null ? requireVersion(apiVersion) : canonicalDev ? "v2" : "v1";
+        this.apiVersion = apiVersion != null ? requireVersion(apiVersion) : canonicalHookstride ? "v2" : "v1";
         this.eventUrl = origin.resolve("/api/" + this.apiVersion + "/events/");
         this.exchange = Objects.requireNonNull(exchange);
     }

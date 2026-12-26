@@ -68,7 +68,7 @@ export class Hookstride {
     }
     if (typeof fetch !== "function") throw new TypeError("A fetch function is required.");
     this.#key = apiKey;
-    if (apiVersion === undefined) apiVersion = ["api-dev.hookstride.com", "api-dev.hookstride.com:443"].includes(rawOrigin[1].toLowerCase()) ? "v2" : "v1";
+    if (apiVersion === undefined) apiVersion = ["api.hookstride.com", "api.hookstride.com:443", "api-dev.hookstride.com", "api-dev.hookstride.com:443"].includes(rawOrigin[1].toLowerCase()) ? "v2" : "v1";
     if (apiVersion !== "v1" && apiVersion !== "v2") throw new TypeError("apiVersion must be v1 or v2.");
     this.#version = apiVersion;
     this.#events = new URL("/api/" + apiVersion + "/events/", url).href;

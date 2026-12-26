@@ -47,7 +47,7 @@ final class Client
         }
         $authority = strtolower(rtrim(substr($baseUrl, 8), '/'));
         $this->v2 = $apiVersion === null
-            ? in_array($authority, ['api-dev.hookstride.com', 'api-dev.hookstride.com:443'], true)
+            ? in_array($authority, ['api.hookstride.com', 'api.hookstride.com:443', 'api-dev.hookstride.com', 'api-dev.hookstride.com:443'], true)
             : $apiVersion === 'v2';
         $this->eventsUrl = rtrim($baseUrl, '/') . ($this->v2 ? '/api/v2/events/' : '/api/v1/events/');
         $this->transport = $transport === null

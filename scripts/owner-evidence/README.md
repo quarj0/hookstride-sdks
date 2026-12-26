@@ -1,9 +1,9 @@
 # Owner-local SDK acceptance evidence (review-only)
 
 This helper is tied to the already-reviewed SDK main commit
-`614b1d4ef5fd6e4101a80eab77ecd8fba1fb2686`, exact main validation run
-`51953237543`, and the successful **validation-only** owner dispatch
-`51953949423`. It must stay on its separate review branch until a decision on
+`87c16f5c9aab39622cbb3b44f1ae0810c4ed0d21`, exact main validation run
+`51978847150`, and the successful **validation-only** owner dispatch
+`51979072097`. It must stay on its separate review branch until a decision on
 that release: merging it would change main and require a new reviewed build.
 It never creates projects, destinations, releases, tags, registry packages or
 billing changes. It does not itself authorize a live test.
@@ -14,24 +14,23 @@ one development v2). Do not point a test destination at a real business
 workflow, third-party receiver, or customer resource. An accepted synthetic
 new event can consume a credit; no paid upgrade, charge, or payment is
 requested. Do not execute while the service is resetting or before the actual
-production API version is independently verified. The default witness is
-legacy production v1 + development v2 and the production client receives no API-version override. The v2 evidence schema records whether the selector was omitted. If production is commissioned on v2,
-explicitly select `--production-api-version v2` only after owner authorization
-and verified v2 readiness. No automatic fallback is allowed.
+production API version is independently verified. The default witness is production v2 + development v2. Omit the
+production API-version option, so the exact reviewed SDK chooses the canonical
+production default itself. The sanitized v2 receipt records both the selected
+version and whether the selector was omitted. Both public v2 readiness endpoints
+have been independently verified after the production cutover. Never send to
+an unavailable legacy API, and never automatically fall back.
 
-**Release constraint:** this exact currently reviewed wheel defaults to v1 on
-canonical production. A successful explicit production v2 witness records
-`production_witness_matches_sdk_default: false`; it is genuine compatibility
-evidence, **not** proof that the unconfigured SDK works on v2-only production.
-When legacy v1 is retired, keep publication blocked until a separately
-reviewed SDK default-v2 candidate is built and validated at its new exact SHA,
-then use a corresponding pinned witness helper/artifact. Keep explicit v1
-compatibility in code and isolated tests; do not pretend live v1 is available.
-Do not reuse this old artifact/receipt for a new release commit.
+**Release constraint:** this exact candidate defaults to v2 on canonical
+production. The immutable release gate requires
+`production_default_invocation: true` and `production_witness_matches_sdk_default: true`,
+verified 201 then same-key/data 200 acceptance for both environments, and the
+exact reviewed wheel digest. An explicit compatibility test is not sufficient.
+Do not reuse the prior v1-default wheel, receipt or journal.
 
-Download the artifact named `sdk-release-51953949423-1` from the successful
+Download the artifact named `sdk-release-51979072097-1` from the successful
 owner dispatch on GitHub Actions. The expected package SHA-256 manifest is
-`42d1cbe8bed482264643095d1d5ffa87f3d9b3c8b2e1d7ba8efbb112642d8e3a`.
+`e7d8f6900a851db7b12abc06f2970cfb82ae00ba3e99c5d9c32073f8f6ff9183`.
 Verify it in the artifact directory using `sha256sum -c SHA256SUMS`. The
 Python wheel's SHA-256 is pinned in the helper; it imports a process-private
 read-only copy of the exact verified bytes without installing another version. Use a fresh Python 3.11+ process and

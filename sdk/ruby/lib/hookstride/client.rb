@@ -44,7 +44,7 @@ module Hookstride
         raise ArgumentError, "api_version must be v1 or v2."
       end
       authority = base_url.delete_prefix("https://").delete_suffix("/").downcase
-      @v2 = api_version.nil? ? %w[api-dev.hookstride.com api-dev.hookstride.com:443].include?(authority) : api_version == "v2"
+      @v2 = api_version.nil? ? %w[api.hookstride.com api.hookstride.com:443 api-dev.hookstride.com api-dev.hookstride.com:443].include?(authority) : api_version == "v2"
       @endpoint.path = @v2 ? "/api/v2/events/" : "/api/v1/events/"
       @api_key = api_key.dup.freeze
       @transport = transport || method(:post)

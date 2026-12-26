@@ -23,7 +23,7 @@ Each directory documents its runtime requirements, local setup, and protocol exa
 go get github.com/quarj0/hookstride-sdks/sdk/go@v0.1.0
 ```
 
-The tagged v0.1.0 targets API v1. The dual-version v0.2.0 candidate is not a registry release. It defaults to API v1 for production and API v2 for the canonical development origin, with explicit version selection for compatible origins. See [release readiness](RELEASE_READINESS.md) for proposed package names and publication gates.
+The tagged v0.1.0 targets API v1. The dual-version v0.2.0 candidate is not a registry release. The candidate defaults to API v2 for the canonical production and development origins, with explicit API v1 compatibility retained for origins that still support it. Do not publish or use the production default until the production v2 cutover is verified. See [release readiness](RELEASE_READINESS.md) for proposed package names and publication gates.
 
 ## Send and receive events
 

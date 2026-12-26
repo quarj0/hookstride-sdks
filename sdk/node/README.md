@@ -23,9 +23,9 @@ Use a project delivery API key and a destination from the same project. The SDK 
 
 ## API version selection
 
-The default production origin uses API v1; the canonical development origin
-defaults to API v2. Specify the version explicitly for a compatible HTTPS
-origin:
+The candidate defaults to API v2 for canonical production and development.
+Production use and publication wait for verified v2 cutover. Specify the version
+explicitly for a compatible HTTPS origin:
 
 ```js
 const dev = new Hookstride({

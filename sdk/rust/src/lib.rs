@@ -101,8 +101,8 @@ impl Hookstride {
         Self::with_origin(api_key, ORIGIN)
     }
 
-    /// Pass an HTTPS origin you trust. The canonical development origin defaults to
-    /// v2; production and other trusted HTTPS origins default to v1.
+    /// Pass an HTTPS origin you trust. Canonical production and development origins default to
+    /// v2; other trusted HTTPS origins default to v1.
     pub fn with_origin(api_key: &str, origin: &str) -> Result<Self, ClientError> {
         Self::configure(api_key, origin, None)
     }
@@ -138,7 +138,9 @@ impl Hookstride {
             return Err(ClientError::InvalidOrigin);
         }
         let version = version.unwrap_or_else(|| {
-            if authority.eq_ignore_ascii_case("api-dev.hookstride.com")
+            if authority.eq_ignore_ascii_case("api.hookstride.com")
+                || authority.eq_ignore_ascii_case("api.hookstride.com:443")
+                || authority.eq_ignore_ascii_case("api-dev.hookstride.com")
                 || authority.eq_ignore_ascii_case("api-dev.hookstride.com:443") {
                 ApiVersion::V2
             } else {
@@ -365,11 +367,11 @@ mod tests {
             idempotency_key: "order-123",
         }).unwrap();
         assert_eq!(request.method(), reqwest::Method::POST);
-        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v1/events/");
+        assert_eq!(request.url().as_str(), "https://api.hookstride.com/api/v2/events/");
         assert_eq!(request.headers()[AUTHORIZATION], "Bearer test-key");
         assert!(request.headers()[AUTHORIZATION].is_sensitive());
         assert_eq!(request.headers()["Idempotency-Key"], "order-123");
-        assert!(!request.headers().contains_key("X-Hookstride-Accept-Held-Events"));
+        assert_eq!(request.headers()["X-Hookstride-Accept-Held-Events"], "1");
         assert_eq!(request.headers()[CONTENT_TYPE], "application/json");
         let body = request.body().and_then(|b| b.as_bytes()).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({
@@ -410,7 +412,10 @@ mod tests {
             ("https://api-dev.hookstride.com", ApiVersion::V2),
             ("https://API-DEV.HOOKSTRIDE.COM:443/", ApiVersion::V2),
             ("https://api-dev.hookstride.com:8443", ApiVersion::V1),
-            ("https://api.hookstride.com", ApiVersion::V1),
+            ("https://api.hookstride.com", ApiVersion::V2),
+            ("https://API.HOOKSTRIDE.COM:443/", ApiVersion::V2),
+            ("https://api.hookstride.com:0443", ApiVersion::V1),
+            ("https://api.hookstride.com:8443", ApiVersion::V1),
             ("https://example.test", ApiVersion::V1),
         ] {
             let client = Hookstride::with_origin("test", origin).unwrap();
@@ -422,7 +427,7 @@ mod tests {
             assert_eq!(request.headers()["Idempotency-Key"], "stable");
         }
         let v2 = Hookstride::with_origin_and_version("test", ORIGIN, ApiVersion::V2).unwrap();
-        let v1 = Hookstride::with_origin_and_version("test", "https://api-dev.hookstride.com", ApiVersion::V1).unwrap();
+        let v1 = Hookstride::with_origin_and_version("test", ORIGIN, ApiVersion::V1).unwrap();
         assert_eq!(v2.events.path(), ApiVersion::V2.path());
         assert_eq!(v1.events.path(), ApiVersion::V1.path());
     }
