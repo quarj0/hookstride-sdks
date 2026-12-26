@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const defaultOrigin = "https://api.hookstride.com"
@@ -193,7 +194,7 @@ func (c *Client) SendEventReceipt(ctx context.Context, input EventInput) (Receip
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	var event EventReceipt
-	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &event) != nil ||
+	if err != nil || len(raw) > maxResponseBytes || (v2 && !utf8.Valid(raw)) || json.Unmarshal(raw, &event) != nil ||
 		event.ID == "" || event.Status == "" {
 		return ReceiptResult{}, errors.New("hookstride: invalid event response")
 	}

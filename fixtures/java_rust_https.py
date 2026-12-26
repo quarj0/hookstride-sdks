@@ -28,6 +28,11 @@ def main():
     failures = []
 
     class Handler(BaseHTTPRequestHandler):
+        # Match a real HTTP/1.1 API: all responses are correctly framed with
+        # Content-Length, and a completed response need not close the TLS socket.
+        # JDK 25's previous run failed after an HTTP/1.0 close following 307.
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, *_):
             pass
 
@@ -125,6 +130,10 @@ def main():
                                env=env, check=True, timeout=240)
             else:
                 raise ValueError("Expected java or rust")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # Test-only event labels and request count, never credentials/body.
+            print("Failed native fixture trace:", seen, "handler failures:", failures, flush=True)
+            raise
         finally:
             server.shutdown()
             server.server_close()

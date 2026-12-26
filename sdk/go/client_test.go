@@ -79,6 +79,7 @@ func TestNegotiatedCreditHold(t *testing.T) {
 		{201, `{"id":"not-an-event","status":"pending"}`, false, false},
 		{201, `{"id":"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11","status":"unknown"}`, false, false},
 		{202, `{"id":"not-an-event","status":"held_for_credits","credit_hold_expires_at":"2026-12-22T00:00:00Z"}`, false, false},
+		{200, "{\"id\":\"9e2f00b1-a3c4-4e44-a431-e0de7bc73a11\",\"status\":\"pending\",\"extra\":\"\xff\"}", false, false},
 	} {
 		var calls atomic.Int32
 		s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
