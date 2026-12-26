@@ -8,6 +8,7 @@ import pathlib
 import re
 import sys
 import stat
+import subprocess
 import tarfile
 import zipfile
 
@@ -41,7 +42,12 @@ def inspect_python_metadata(data):
     require(metadata["License-Expression"] == "MIT", "Python license mismatch")
 
 
-def inspect_wheel(path):
+def exact_source(commit, member, path):
+    expected = subprocess.check_output(["git", "show", f"{commit}:{path}"])
+    require(member == expected, f"Package bytes differ from reviewed source: {path}")
+
+
+def inspect_wheel(path, commit):
     with zipfile.ZipFile(path) as wheel:
         require(not any(stat.S_ISLNK(i.external_attr >> 16) for i in wheel.infolist()), "Linked wheel entry")
         names = set(member_path(i.filename) for i in wheel.infolist())
@@ -53,6 +59,9 @@ def inspect_wheel(path):
         }
         require(names == expected and len(wheel.infolist()) == len(expected), "Unexpected wheel contents")
         inspect_python_metadata(wheel.read(prefix + "METADATA"))
+        for item in ("__init__.py", "py.typed"):
+            exact_source(commit, wheel.read("hookstride/" + item), "sdk/python/src/hookstride/" + item)
+        exact_source(commit, wheel.read(prefix + "licenses/LICENSE"), "sdk/python/LICENSE")
 
 
 def tar_files(archive):
@@ -66,7 +75,7 @@ def tar_files(archive):
     return names
 
 
-def inspect_sdist(path):
+def inspect_sdist(path, commit):
     with tarfile.open(path, "r:gz") as archive:
         names = tar_files(archive)
         prefix = f"hookstride-{VERSION}/"
@@ -81,9 +90,11 @@ def inspect_sdist(path):
                                       "src/hookstride/__init__.py", "src/hookstride/py.typed")} <= names,
                 "Required Python source files missing")
         inspect_python_metadata(archive.extractfile(prefix + "PKG-INFO").read())
+        for item in ("LICENSE", "README.md", "MANIFEST.in", "pyproject.toml", "src/hookstride/__init__.py", "src/hookstride/py.typed"):
+            exact_source(commit, archive.extractfile(prefix + item).read(), "sdk/python/" + item)
 
 
-def inspect_npm(path):
+def inspect_npm(path, commit):
     with tarfile.open(path, "r:gz") as archive:
         names = tar_files(archive)
         require(names == {"package/LICENSE", "package/README.md", "package/package.json",
@@ -96,6 +107,8 @@ def inspect_npm(path):
         require(pkg.get("exports", {}).get(".") == {"types": "./index.d.ts", "import": "./index.js"},
                 "npm JS/TS export metadata mismatch")
         require(not pkg.get("dependencies"), "Unexpected npm runtime dependency")
+        for item in ("LICENSE", "README.md", "package.json", "index.js", "index.d.ts"):
+            exact_source(commit, archive.extractfile("package/" + item).read(), "sdk/node/" + item)
 
 
 def sha(path):
@@ -110,9 +123,9 @@ def inspect_artifacts(root, commit):
     metadata = json.loads((root / "RELEASE.json").read_text())
     require(metadata == {"source_commit": commit, "version": VERSION, "repository": REPO},
             "Release artifact source identity mismatch")
-    inspect_wheel(root / FILES[0])
-    inspect_sdist(root / FILES[1])
-    inspect_npm(root / FILES[2])
+    inspect_wheel(root / FILES[0], commit)
+    inspect_sdist(root / FILES[1], commit)
+    inspect_npm(root / FILES[2], commit)
     return "".join(f"{sha(root / name)}  {name}\n" for name in FILES).encode()
 
 

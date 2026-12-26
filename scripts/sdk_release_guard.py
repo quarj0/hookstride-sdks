@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import urllib.error
@@ -64,17 +65,77 @@ def owner_context():
     return sha
 
 
+def valid_sha(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def live_ref_commit(ref):
+    # Fixed refs, live GitHub API; peel annotated tags with a bounded traversal.
+    require(ref in ("heads/main", "tags/" + RELEASE_TAG, "tags/" + GO_TAG), "Unexpected release ref.")
+    value = get_json(GITHUB + "/git/ref/" + ref, github=True)
+    require(value.get("ref") == "refs/" + ref, "Remote release ref mismatch.")
+    obj = value.get("object", {})
+    seen = set()
+    for _ in range(8):
+        sha = obj.get("sha")
+        require(valid_sha(sha) and sha not in seen, "Invalid or cyclic release ref.")
+        if obj.get("type") == "commit":
+            return sha
+        require(obj.get("type") == "tag" and ref.startswith("tags/"), "Non-commit release ref.")
+        seen.add(sha)
+        tag = get_json(GITHUB + "/git/tags/" + sha, github=True)
+        require(tag.get("sha") == sha, "Annotated tag identity mismatch.")
+        obj = tag.get("object", {})
+    raise RuntimeError("Release tag nesting exceeds limit.")
+
+
+VALIDATION_JOBS = {"cpp", "go", "java (21)", "java (25)", "node (22)", "node (24)",
+                   "php", "python (3.11)", "python (3.14)", "ruby", "rust",
+                   "Validate stable priority SDK artifacts (no publication)"}
+
+
+def validate_release_evidence(release, sha):
+    # Explicit owner attestation is not a substitute for inspecting live evidence.
+    # The immutable release body binds the reviewed commit, successful hosted run
+    # and sanitized external evidence digest without storing credentials.
+    records = re.findall(r"^Hookstride-Release-Evidence: ([0-9a-f]{40}) ([0-9]+) ([0-9a-f]{64})$",
+                         release.get("body") or "", re.MULTILINE)
+    require(len(records) == 1 and records[0][0] == sha, "Missing exact owner-approved release evidence.")
+    _, run_id, live_receipt_digest = records[0]
+    require(live_receipt_digest != "0" * 64, "Invalid live acceptance evidence digest.")
+    evidence_assets = [asset for asset in release.get("assets", [])
+                       if asset.get("name") == "live-acceptance-evidence.json"]
+    require(len(evidence_assets) == 1 and evidence_assets[0].get("state") == "uploaded" and
+            evidence_assets[0].get("digest") == "sha256:" + live_receipt_digest and
+            isinstance(evidence_assets[0].get("size"), int) and 0 < evidence_assets[0]["size"] <= 65536,
+            "Immutable release is missing the exact approved sanitized live evidence asset.")
+    run = get_json(GITHUB + "/actions/runs/" + run_id, github=True)
+    require(run.get("head_sha") == sha and run.get("head_branch") == "main" and
+            run.get("path") == ".github/workflows/sdk-validation.yml" and
+            run.get("event") in ("push", "workflow_dispatch") and run.get("status") == "completed" and
+            run.get("conclusion") == "success" and run.get("repository", {}).get("full_name") == REPO,
+            "Evidence does not reference successful exact-main SDK validation.")
+    jobs = get_json(GITHUB + "/actions/runs/" + run_id + "/jobs?per_page=100&filter=latest", github=True)
+    items = jobs.get("jobs", [])
+    require(jobs.get("total_count") == len(items) == len(VALIDATION_JOBS) and
+            {item.get("name") for item in items} == VALIDATION_JOBS and
+            all(item.get("status") == "completed" and item.get("conclusion") == "success" for item in items),
+            "Exact all-language validation jobs are incomplete or unsuccessful.")
+    print("Owner-attested live acceptance evidence digest", live_receipt_digest, "validation run", run_id)
+
+
 def validate_release_tag(tag, sha):
     require(tag == RELEASE_TAG, "Expected exact stable SDK release tag.")
     require(git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}") == sha,
             "Stable release tag must target exact dispatch main commit.")
-    subprocess.run(["git", "merge-base", "--is-ancestor", sha, "origin/main"], check=True)
+    require(live_ref_commit("tags/" + tag) == sha and live_ref_commit("heads/main") == sha,
+            "Live release tag or main no longer matches the reviewed dispatch commit.")
     release = get_json(GITHUB + "/releases/tags/" + tag, github=True)
     require(release.get("tag_name") == tag and release.get("draft") is False and
-            release.get("prerelease") is False and release.get("published_at") and
-            release.get("author", {}).get("login") == "quarj0",
-            "A published stable GitHub release is required.")
-
+            release.get("prerelease") is False and release.get("immutable") is True and
+            release.get("published_at") and release.get("author", {}).get("login") == "quarj0",
+            "A published immutable stable GitHub release is required.")
+    validate_release_evidence(release, sha)
 
 def validate_environment_config(data, branches):
     require(any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
@@ -145,7 +206,8 @@ def check_registry(registry, *, first=False):
 def verify_go(sha):
     # Creating the module tag publishes Go source. This is deliberately
     # read-only and only verifies a tag that the owner has already created.
-    require(git("rev-parse", "--verify", "refs/tags/" + GO_TAG + "^{commit}") == sha,
+    require(git("rev-parse", "--verify", "refs/tags/" + GO_TAG + "^{commit}") == sha and
+            live_ref_commit("tags/" + GO_TAG) == sha,
             "Go release tag is absent or does not point to the exact reviewed commit.")
     root = pathlib.Path(git("rev-parse", "--show-toplevel"))
     env = dict(os.environ, GOPROXY="https://proxy.golang.org", GOSUMDB="sum.golang.org",

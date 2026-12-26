@@ -57,11 +57,28 @@ explicit approval of the release and verify production v1 and development v2
 event acceptance with authorized disposable credentials and receiver.
 Production v2 is not required for this backwards-compatible release.
 
-For the release-specific run, the owner creates a **published stable GitHub
-release**, with tag `sdk-v0.2.0` targeting the exact reviewed SDK main SHA
+For the release-specific run, the owner creates a **published immutable stable GitHub
+release** (enable native immutable releases first), with tag `sdk-v0.2.0` targeting the exact reviewed SDK main SHA
 (not a prerelease, draft, moving branch or another repository). The workflow
 will require the tag's peeled commit to equal exact main dispatch commit and
-check the release author. Creating this aggregate tag is not a Python or npm
+check the release author and verify current remote main/tag immediately before
+registry writes. Before publishing that immutable release, review the exact
+successful **main** SDK validation run (all 12 jobs), code reviews and a
+sanitized live test receipt from authorized production v1 and dev v2 disposable
+acceptance. Attach the reviewed, secret-free `live-acceptance-evidence.json`
+(up to 64 KiB; no customer identifiers, credentials or payloads) to that release
+while still draft, then publish it immutably. The release body must contain
+exactly one owner-approved line:
+
+```text
+Hookstride-Release-Evidence: <exact-40-hex-main-SHA> <successful-main-SDK-validation-run-ID> <SHA256-of-reviewed-live-receipt>
+```
+
+The workflow verifies the run and all named jobs via the GitHub API and binds
+that exact evidence digest to the immutable release asset metadata. It cannot verify live
+receipt contents from its hash alone; the owner must inspect and approve the
+actual evidence and code review before creating the release. Do not invent a
+receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
 upload and does not publish the Go submodule tag.
 
 ### 2. Python (PyPI)
@@ -89,7 +106,9 @@ gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main \
 
 This job is a real upload; inspect the exact build artifact/digests before
 approving the protected environment. It uses OIDC only, generates provenance
-attestations and does not allow token fallback. Verify actual PyPI project
+attestations and does not allow token fallback. HTTP retries are disabled for
+the upload client; an uncertain or partial registry result must stop and be
+reconciled with the official registry before any new dispatch. Verify actual PyPI project
 metadata, both artifact digests and clean installation before advertising
 `pip install hookstride`.
 
@@ -114,7 +133,7 @@ provided to an agent:
 # from the successful reviewed tagged workflow (not from the bundle itself):
 printf '%s  SHA256SUMS\n' "$EXPECTED_MANIFEST_SHA" | sha256sum -c -
 sha256sum -c SHA256SUMS
-npm stage publish ./node/hookstride-0.2.0.tgz --access public --tag latest
+npm stage publish ./node/hookstride-0.2.0.tgz --access public --tag latest --fetch-retries=0 --ignore-scripts
 npm stage list hookstride
 ```
 

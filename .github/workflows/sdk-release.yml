@@ -151,9 +151,15 @@ jobs:
         with:
           paths: release-dist/python/*
       - name: Upload exact reviewed Python SDK via trusted publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          UV_HTTP_RETRIES: '0'
         run: |
           set -euo pipefail
-          uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ release-dist/python/*.whl release-dist/python/*.tar.gz
+          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG"
+          unset UV_PUBLISH_TOKEN UV_PUBLISH_USERNAME UV_PUBLISH_PASSWORD
+          uv publish --trusted-publishing always --no-config --publish-url https://upload.pypi.org/legacy/ release-dist/python/*.whl release-dist/python/*.tar.gz
 
   stage_npm:
     if: inputs.stage_npm == true && inputs.release_tag != '' && github.repository == 'quarj0/hookstride-sdks' && github.ref == 'refs/heads/main' && github.actor == 'quarj0' && github.triggering_actor == 'quarj0'
@@ -196,10 +202,14 @@ jobs:
           python3 scripts/verify_priority_artifacts.py verify release-dist "$RELEASE_SHA" "$EXPECTED_DIGEST"
           python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG"
       - name: Stage exact reviewed tarball via OIDC (no direct publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG"
           unset NODE_AUTH_TOKEN NPM_TOKEN
-          npm stage publish ./release-dist/node/hookstride-0.2.0.tgz --access public --tag latest --provenance
+          npm stage publish ./release-dist/node/hookstride-0.2.0.tgz --access public --tag latest --provenance --fetch-retries=0 --ignore-scripts
           echo "Staged only. Owner confirms exact package and version with npm native approval."
 
   verify_go:

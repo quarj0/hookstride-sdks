@@ -1,6 +1,8 @@
 """Exercise the actual built-manifest gate against minimal tampered copies."""
 from pathlib import Path
 import shutil
+import hashlib
+import zipfile
 import subprocess
 import sys
 import tempfile
@@ -37,4 +39,14 @@ with tempfile.TemporaryDirectory() as directory:
     content = wheel.read_bytes()
     wheel.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
     assert_rejected(copy)
-print("Artifact tamper rejection verified: wrong digest, source, inventory, manifest and package bytes.")
+    # Even a newly forged digest cannot authorize modified reviewed program bytes.
+    wheel.write_bytes(content)
+    with zipfile.ZipFile(wheel) as archive:
+        entries = [(item, archive.read(item.filename)) for item in archive.infolist()]
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for item, data in entries:
+            archive.writestr(item, data + b"\n# unexpected code\n" if item.filename == "hookstride/__init__.py" else data)
+    forged = original.replace(hashlib.sha256(content).hexdigest().encode(), hashlib.sha256(wheel.read_bytes()).hexdigest().encode(), 1)
+    manifest.write_bytes(forged)
+    assert_rejected(copy, digest_arg=hashlib.sha256(forged).hexdigest())
+print("Artifact tamper rejection verified: wrong digest, source, inventory, manifest, package bytes and forged manifest.")
