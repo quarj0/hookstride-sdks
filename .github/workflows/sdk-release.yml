@@ -1,0 +1,226 @@
+# Owner-dispatched, exact stable artifact release. Defaults are validation-only.
+# No workflow creates tags, GitHub releases, registry accounts, or announcements.
+name: Priority SDK release (owner only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing published SDK stable release tag (sdk-v0.2.0); empty validates only"
+        type: string
+        required: false
+      publish_python:
+        description: "Publish verified Python artifact via configured PyPI trusted publisher"
+        type: boolean
+        default: false
+      stage_npm:
+        description: "Stage JS/TS artifact via configured npm trusted publisher (approval still required)"
+        type: boolean
+        default: false
+      verify_go:
+        description: "Read-only verify Go module after owner-created sdk/go/v0.2.0 tag"
+        type: boolean
+        default: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: hookstride-priority-sdk-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'quarj0/hookstride-sdks' && github.ref == 'refs/heads/main' && github.actor == 'quarj0' && github.triggering_actor == 'quarj0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      release_sha: ${{ steps.package.outputs.release_sha }}
+      manifest_digest: ${{ steps.package.outputs.manifest_digest }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+    steps:
+      - name: Verify GitHub-hosted runner
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify owner dispatch, release tag and requested protected registry gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLISH_PYTHON: ${{ inputs.publish_python }}
+          STAGE_NPM: ${{ inputs.stage_npm }}
+          VERIFY_GO: ${{ inputs.verify_go }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$PUBLISH_PYTHON" == true ]]; then args+=(--publish-python); fi
+          if [[ "$STAGE_NPM" == true ]]; then args+=(--stage-npm); fi
+          if [[ "$VERIFY_GO" == true ]]; then args+=(--verify-go); fi
+          python3 scripts/sdk_release_guard.py preflight --release-tag="$RELEASE_TAG" "${args[@]}"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: false
+          version: "0.13.15"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: sdk/go/go.mod
+          cache: false
+      - name: Run priority release guard tests
+        run: python -m unittest discover -s scripts/tests -v
+      - name: Validate underlying Node and Go source
+        run: |
+          set -euo pipefail
+          (cd sdk/node && npm test)
+          (cd sdk/go && GOPROXY=off GOTOOLCHAIN=local go vet ./... && GOPROXY=off GOTOOLCHAIN=local go test -race -count=1 ./...)
+      - name: Build, inspect and test immutable Python and JS/TS artifacts
+        id: package
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sdk-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash scripts/build_priority_release.sh "$out"
+          digest="$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)"
+          python scripts/verify_priority_artifacts.py verify "$out" "$(git rev-parse HEAD)" "$digest"
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "manifest_digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=sdk-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "artifact_path=$out" >> "$GITHUB_OUTPUT"
+      - name: Upload only verified public package files and digest manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: ${{ steps.package.outputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish_python:
+    if: inputs.publish_python == true && inputs.release_tag != '' && github.repository == 'quarj0/hookstride-sdks' && github.ref == 'refs/heads/main' && github.actor == 'quarj0' && github.triggering_actor == 'quarj0'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: sdk-pypi
+      url: https://pypi.org/project/hookstride/
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Verify GitHub-hosted runner
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.build.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: false
+          version: "0.13.15"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-dist
+      - name: Verify exact approved package digest and current release gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ needs.build.outputs.release_sha }}
+          EXPECTED_DIGEST: ${{ needs.build.outputs.manifest_digest }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          python3 scripts/verify_priority_artifacts.py verify release-dist "$RELEASE_SHA" "$EXPECTED_DIGEST"
+          python3 scripts/sdk_release_guard.py publish-python --release-tag="$RELEASE_TAG"
+      - name: Generate PyPI provenance attestations
+        uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
+        with:
+          paths: release-dist/python/*
+      - name: Upload exact reviewed Python SDK via trusted publishing
+        run: |
+          set -euo pipefail
+          uv publish --trusted-publishing always --publish-url https://upload.pypi.org/legacy/ release-dist/python/*.whl release-dist/python/*.tar.gz
+
+  stage_npm:
+    if: inputs.stage_npm == true && inputs.release_tag != '' && github.repository == 'quarj0/hookstride-sdks' && github.ref == 'refs/heads/main' && github.actor == 'quarj0' && github.triggering_actor == 'quarj0'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment:
+      name: sdk-npm
+      url: https://www.npmjs.com/package/hookstride
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Verify GitHub-hosted runner
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.build.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.24.0"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release-dist
+      - name: Verify exact approved tarball and required native npm gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ needs.build.outputs.release_sha }}
+          EXPECTED_DIGEST: ${{ needs.build.outputs.manifest_digest }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          python3 scripts/verify_priority_artifacts.py verify release-dist "$RELEASE_SHA" "$EXPECTED_DIGEST"
+          python3 scripts/sdk_release_guard.py stage-npm --release-tag="$RELEASE_TAG"
+      - name: Stage exact reviewed tarball via OIDC (no direct publish)
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          npm stage publish ./release-dist/node/hookstride-0.2.0.tgz --access public --tag latest --provenance
+          echo "Staged only. Owner confirms exact package and version with npm native approval."
+
+  verify_go:
+    if: inputs.verify_go == true && inputs.release_tag != '' && github.repository == 'quarj0/hookstride-sdks' && github.ref == 'refs/heads/main' && github.actor == 'quarj0' && github.triggering_actor == 'quarj0'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify GitHub-hosted runner
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.build.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: sdk/go/go.mod
+          cache: false
+      - name: Read-only verify owner-published exact Go module tag and public proxy bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 scripts/sdk_release_guard.py verify-go --release-tag="$RELEASE_TAG"

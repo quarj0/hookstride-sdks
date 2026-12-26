@@ -1,0 +1,120 @@
+import importlib.util
+import pathlib
+import unittest
+from unittest.mock import patch
+
+path = pathlib.Path(__file__).resolve().parents[1] / "sdk_release_guard.py"
+spec = importlib.util.spec_from_file_location("sdk_release_guard", path)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+
+class ReleaseGuards(unittest.TestCase):
+    def test_pending_pypi_possible_but_existing_wrong_repo_or_version_denied(self):
+        guard.check_python_project(None)
+        good = {"info": {"name": "hookstride", "project_urls": {"Repository": guard.REPO_URL}}, "releases": {}}
+        guard.check_python_project(good)
+        with self.assertRaises(RuntimeError):
+            guard.check_python_project({"info": {"name": "hookstride", "project_urls": {}}, "releases": {}})
+        with self.assertRaises(RuntimeError):
+            guard.check_python_project(good | {"releases": {guard.VERSION: []}})
+
+    def test_npm_first_stage_and_verified_existing_registry_gates(self):
+        guard.check_npm_project(None, first=True)
+        with self.assertRaises(RuntimeError):
+            guard.check_npm_project(None)
+        good = {"name": "hookstride", "repository": {"url": "git+" + guard.REPO_URL + ".git"}, "versions": {}}
+        guard.check_npm_project(good)
+        for payload, first in [
+            (good, True), (good | {"repository": {"url": "https://example.invalid"}}, False),
+            (good | {"versions": {guard.VERSION: {}}}, False),
+        ]:
+            with self.assertRaises(RuntimeError):
+                guard.check_npm_project(payload, first=first)
+
+    def test_env_protection_requires_native_reviewers_and_only_main(self):
+        good = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}],
+                "deployment_branch_policy": {"custom_branch_policies": True}}
+        branches = {"branch_policies": [{"name": "main", "type": "branch"}]}
+        guard.validate_environment_config(good, branches)
+        for wrong in [
+            good | {"protection_rules": []},
+            good | {"deployment_branch_policy": None},
+        ]:
+            with self.assertRaises(RuntimeError):
+                guard.validate_environment_config(wrong, branches)
+        for policy in [
+            [], [{"name": "*", "type": "branch"}],
+            [{"name": "main", "type": "tag"}],
+            [{"name": "main", "type": "branch"}, {"name": "dev", "type": "branch"}],
+        ]:
+            with self.assertRaises(RuntimeError):
+                guard.validate_environment_config(good, {"branch_policies": policy})
+
+    def test_approval_history_binds_native_review_to_exact_environment(self):
+        good = {"state": "approved", "user": {"login": "owner"},
+                "environments": [{"id": 22, "name": "sdk-pypi"}]}
+        guard.validate_environment_approval([good], 22, "sdk-pypi")
+        for invalid in (
+            [], [good | {"state": "rejected"}], [good | {"user": {}}],
+            [good | {"environments": [{"id": 21, "name": "sdk-pypi"}]}],
+            [good | {"environments": [{"id": 22, "name": "sdk-npm"}]}],
+            [good, good | {"state": "rejected"}],
+        ):
+            with self.assertRaises(RuntimeError):
+                guard.validate_environment_approval(invalid, 22, "sdk-pypi")
+
+    @patch.object(guard, "git", return_value="a" * 40)
+    def test_owner_context_requires_exact_owner_main_and_commit(self, git):
+        good = {"GITHUB_REPOSITORY": guard.REPO, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "quarj0",
+                "GITHUB_TRIGGERING_ACTOR": "quarj0", "GITHUB_SHA": "a" * 40}
+        with patch.dict(guard.os.environ, good, clear=True):
+            self.assertEqual(guard.owner_context(), "a" * 40)
+        for key, value in (("GITHUB_ACTOR", "other"), ("GITHUB_TRIGGERING_ACTOR", "other"),
+                           ("GITHUB_REF", "refs/heads/dev"), ("GITHUB_EVENT_NAME", "push"),
+                           ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_SHA", "b" * 40)):
+            with self.subTest(key=key), patch.dict(guard.os.environ, good | {key: value}, clear=True):
+                with self.assertRaises(RuntimeError):
+                    guard.owner_context()
+
+    @patch.object(guard.subprocess, "run")
+    @patch.object(guard, "git", return_value="a"*40)
+    @patch.object(guard, "get_json")
+    def test_release_must_be_stable_published_owner_exact_tag(self, get_json, git, run):
+        good = {"tag_name": guard.RELEASE_TAG, "draft": False, "prerelease": False,
+                "published_at": "2026-12-26", "author": {"login": "quarj0"}}
+        get_json.return_value = good
+        guard.validate_release_tag(guard.RELEASE_TAG, "a"*40)
+        for key, value in (("draft", True), ("prerelease", True), ("published_at", None),
+                           ("author", {"login": "other"})):
+            get_json.return_value = good | {key: value}
+            with self.assertRaises(RuntimeError):
+                guard.validate_release_tag(guard.RELEASE_TAG, "a"*40)
+        with self.assertRaises(RuntimeError):
+            guard.validate_release_tag("wrong-tag", "a"*40)
+        with self.assertRaises(RuntimeError):
+            guard.validate_release_tag(guard.RELEASE_TAG, "b"*40)
+
+
+class WorkflowReleaseGates(unittest.TestCase):
+    def test_workflow_only_manual_and_scoped(self):
+        workflow = (path.parents[1] / ".github/workflows/sdk-release.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("\n  push:", workflow)
+        self.assertNotIn("\n  pull_request:", workflow)
+        self.assertEqual(workflow.count("default: false"), 3)
+        self.assertEqual(workflow.count("id-token: write"), 2)
+        self.assertIn("name: sdk-pypi", workflow)
+        self.assertIn("name: sdk-npm", workflow)
+        self.assertIn("uv publish --trusted-publishing always", workflow)
+        self.assertIn("npm stage publish ", workflow)
+        self.assertNotIn("npm publish ", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("git push", workflow)
+        self.assertNotIn("DISCORD", workflow)
+        self.assertGreaterEqual(workflow.count("verify_priority_artifacts.py verify"), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
