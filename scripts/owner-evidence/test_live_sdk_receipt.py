@@ -69,11 +69,12 @@ def tls_server(mode="good"):
             server.shutdown(); server.server_close(); thread.join()
 
 
-def receipt(results):
+def receipt(results, production_version="v1"):
     return {"schema": "hookstride-sdk-live-acceptance-v1", "sdk_commit": evidence.COMMIT, "sdk_version": evidence.VERSION,
             "sdk_wheel_sha256": evidence.WHEEL_SHA256, "sdk_validation_run": evidence.VALIDATION_RUN,
             "owner_validation_run": evidence.BUILD_RUN, "generated_at": evidence.now(), "results": results,
-            "no_automatic_retries": True, "no_replay": True}
+            "no_automatic_retries": True, "no_replay": True, "production_api_version": production_version,
+            "sdk_default_production_api_version": "v1", "production_witness_matches_sdk_default": production_version == "v1"}
 
 
 class EvidenceTests(unittest.TestCase):
@@ -86,6 +87,21 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(trace[0][3], "1" if version == "v2" else None)
                 self.assertEqual(trace[0][2]["payload"], PAYLOAD)
                 self.assertNotIn(KEY, json.dumps(result)); self.assertNotIn(DEST_ID, json.dumps(result)); self.assertNotIn(IDEMPOTENCY, json.dumps(result)); self.assertNotIn(EVENT_ID, json.dumps(result)); self.assertNotIn("fixture-only", json.dumps(result))
+
+    def test_explicit_production_v2_witness_does_not_claim_default_v2(self):
+        results = []
+        for env in evidence.ORIGINS:
+            with tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
+                result = evidence.run_pair(hookstride, env, KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v2")
+                self.assertEqual(len(trace), 2)
+                self.assertEqual(trace[0][0], "/api/v2/events/")
+                self.assertEqual(trace[0], trace[1])
+                self.assertEqual(trace[0][3], "1")
+            result["api_origin"] = evidence.ORIGINS[env][0]; results.append(result)
+        value = receipt(results, "v2")
+        self.assertFalse(evidence.validate_receipt(value)["production_witness_matches_sdk_default"])
+        with self.assertRaises(evidence.EvidenceError): evidence.validate_receipt(value | {"production_witness_matches_sdk_default": True})
+        with self.assertRaises(evidence.EvidenceError): evidence.validate_receipt(value | {"production_api_version": "v1"})
 
     def test_failed_initial_response_stops_single_post(self):
         with tls_server("first-rate") as trace, tempfile.TemporaryFile(mode="w+") as journal:

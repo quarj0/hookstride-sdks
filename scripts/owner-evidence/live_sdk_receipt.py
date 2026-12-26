@@ -30,6 +30,13 @@ WHEEL_SHA256 = "948f3342b6c07cce4f6d905f2c655833f1771ec39b983cb33c4f9e74d8578107
 VERSION = "0.2.0"
 EVENT_TYPE = "hookstride.sdk.release_acceptance"
 ORIGINS = {"production": ("https://api.hookstride.com", "v1"), "development": ("https://api-dev.hookstride.com", "v2")}
+SDK_DEFAULT_PRODUCTION_VERSION = "v1"  # exact currently reviewed wheel, not a deployment claim
+
+
+def selected_origin(environment, production_version):
+    require(production_version in ("v1", "v2"), "Choose an explicit reviewed production API version.")
+    origin, version = ORIGINS[environment]
+    return origin, production_version if environment == "production" else version
 FUNDED_STATES = {"pending", "delivering", "delivered", "failed"}
 
 
@@ -162,8 +169,8 @@ def funded_status(result):
     return event["id"], event["status"].lower()
 
 
-def run_pair(sdk, environment, api_key, destination, idempotency_key, payload, journal):
-    origin, version = ORIGINS[environment]
+def run_pair(sdk, environment, api_key, destination, idempotency_key, payload, journal, production_version="v1"):
+    origin, version = selected_origin(environment, production_version)
     client = sdk.Hookstride(api_key, base_url=origin, api_version=version)
     started_at = now()
     with observe_sdk_transport(sdk) as requests:
@@ -203,12 +210,16 @@ def valid_timestamp(value):
 
 
 def validate_receipt(value):
-    require(type(value) is dict and set(value) == {"schema", "sdk_commit", "sdk_version", "sdk_wheel_sha256", "sdk_validation_run", "owner_validation_run", "generated_at", "results", "no_automatic_retries", "no_replay"}, "Unexpected receipt fields.")
+    require(type(value) is dict and set(value) == {"schema", "sdk_commit", "sdk_version", "sdk_wheel_sha256", "sdk_validation_run", "owner_validation_run", "generated_at", "results", "no_automatic_retries", "no_replay", "production_api_version", "sdk_default_production_api_version", "production_witness_matches_sdk_default"}, "Unexpected receipt fields.")
     require(value["schema"] == "hookstride-sdk-live-acceptance-v1" and value["sdk_commit"] == COMMIT and
             value["sdk_version"] == VERSION and value["sdk_wheel_sha256"] == WHEEL_SHA256 and
             type(value["sdk_validation_run"]) is int and value["sdk_validation_run"] == VALIDATION_RUN and
             type(value["owner_validation_run"]) is int and value["owner_validation_run"] == BUILD_RUN and
             value["no_automatic_retries"] is True and value["no_replay"] is True and valid_timestamp(value["generated_at"]), "Wrong reviewed release receipt identity.")
+    production_version = value["production_api_version"]
+    require(production_version in ("v1", "v2") and value["sdk_default_production_api_version"] == SDK_DEFAULT_PRODUCTION_VERSION and
+            value["production_witness_matches_sdk_default"] is (production_version == SDK_DEFAULT_PRODUCTION_VERSION),
+            "Production witness/default SDK relationship is invalid.")
     require(type(value["results"]) is list and len(value["results"]) == 2, "Expected two environment results.")
     seen = set()
     for result in value["results"]:
@@ -216,7 +227,7 @@ def validate_receipt(value):
         env = result["environment"]
         require(type(env) is str and env in ORIGINS and env not in seen, "Invalid or duplicate environment receipt.")
         seen.add(env)
-        require((result["api_origin"], result["api_version"]) == ORIGINS[env] and type(result["initial_http_status"]) is int and result["initial_http_status"] == 201 and
+        require((result["api_origin"], result["api_version"]) == selected_origin(env, production_version) and type(result["initial_http_status"]) is int and result["initial_http_status"] == 201 and
                 type(result["duplicate_http_status"]) is int and result["duplicate_http_status"] == 200 and type(result["initial_state"]) is str and result["initial_state"] in FUNDED_STATES and
                 type(result["duplicate_state"]) is str and result["duplicate_state"] in FUNDED_STATES and result["same_event_id"] is True and
                 result["same_idempotency_key_and_data"] is True and type(result["event_id_sha256"]) is str and
@@ -231,10 +242,10 @@ def validate_receipt(value):
     return value
 
 
-def run_plans(sdk, keys, plans, journal_path):
+def run_plans(sdk, keys, plans, journal_path, production_version="v1"):
     with open_private_new(journal_path) as journal:
-        journal_record(journal, {"sdk_commit": COMMIT, "created_at": now(), "plans": plans})
-        return [run_pair(sdk, env, keys[env], plans[env]["destination"], plans[env]["idempotency_key"], plans[env]["payload"], journal) for env in ORIGINS]
+        journal_record(journal, {"sdk_commit": COMMIT, "production_api_version": production_version, "created_at": now(), "plans": plans})
+        return [run_pair(sdk, env, keys[env], plans[env]["destination"], plans[env]["idempotency_key"], plans[env]["payload"], journal, production_version) for env in ORIGINS]
 
 
 def require_system_tls():
@@ -266,7 +277,8 @@ def verify_receiver(sdk, receipt, journal_path, environment, capture_path, signi
         journal_data = journal_file.read(32 * 1024 + 1)
     require(len(journal_data) <= 32 * 1024, "Private journal is oversized.")
     entries = [json.loads(line) for line in journal_data.splitlines()]
-    require(entries and entries[0].get("sdk_commit") == COMMIT, "Journal does not match the exact SDK commit.")
+    require(entries and entries[0].get("sdk_commit") == COMMIT and entries[0].get("production_api_version", "v1") == receipt["production_api_version"],
+            "Journal does not match the exact SDK commit and chosen production API version.")
     accepted = [entry for entry in entries if entry.get("phase") == "duplicate_verified" and entry.get("environment") == environment]
     require(len(accepted) == 1, "No verified duplicate receipt for this environment in the private journal.")
     event_id = accepted[0]["event_id"]
@@ -302,6 +314,8 @@ def main():
     parser.add_argument("--wheel", required=True, type=pathlib.Path)
     sub = parser.add_subparsers(dest="action", required=True)
     run = sub.add_parser("run", help="Send exactly one new synthetic test event and its deliberate duplicate per environment")
+    run.add_argument("--production-api-version", choices=("v1", "v2"), default="v1",
+                     help="Choose only after verified deployment; v2 on this wheel is an explicit compatibility witness, not default-release approval")
     run.add_argument("--production-destination", required=True, type=owned_destination)
     run.add_argument("--development-destination", required=True, type=owned_destination)
     run.add_argument("--journal", required=True, type=pathlib.Path)
@@ -332,10 +346,12 @@ def main():
             require(all(keys.values()) and keys["production"] != keys["development"], "Separate scoped project API keys are required.")
             plans = {env: {"destination": getattr(args, env + "_destination"), "idempotency_key": "sdk-release-evidence:" + uuid.uuid4().hex,
                            "payload": {"sdk_acceptance": True, "nonce": uuid.uuid4().hex}} for env in ORIGINS}
-            results = run_plans(sdk, keys, plans, args.journal)
+            results = run_plans(sdk, keys, plans, args.journal, args.production_api_version)
             write_receipt(args.receipt, {"schema": "hookstride-sdk-live-acceptance-v1", "sdk_commit": COMMIT, "sdk_version": VERSION,
                 "sdk_wheel_sha256": WHEEL_SHA256, "sdk_validation_run": VALIDATION_RUN, "owner_validation_run": BUILD_RUN,
-                "generated_at": now(), "results": results, "no_automatic_retries": True, "no_replay": True})
+                "generated_at": now(), "results": results, "no_automatic_retries": True, "no_replay": True,
+                "production_api_version": args.production_api_version, "sdk_default_production_api_version": SDK_DEFAULT_PRODUCTION_VERSION,
+                "production_witness_matches_sdk_default": args.production_api_version == SDK_DEFAULT_PRODUCTION_VERSION})
             return 0
     except EvidenceError as error:
         print(str(error), file=sys.stderr)

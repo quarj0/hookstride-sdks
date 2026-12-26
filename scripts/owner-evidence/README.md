@@ -9,13 +9,25 @@ It never creates projects, destinations, releases, tags, registry packages or
 billing changes. It does not itself authorize a live test.
 
 **The owner must explicitly choose two existing, dedicated disposable test
-projects and their own receiver destinations** (one legacy production v1,
+projects and their own receiver destinations** (one production project,
 one development v2). Do not point a test destination at a real business
 workflow, third-party receiver, or customer resource. An accepted synthetic
 new event can consume a credit; no paid upgrade, charge, or payment is
-requested. If the production service is reset or switches to API v2, stop and
-review/adapt this exact evidence helper instead of switching API versions or
-fabricating a v1 receipt.
+requested. Do not execute while the service is resetting or before the actual
+production API version is independently verified. The default witness is
+legacy production v1 + development v2. If production is commissioned on v2,
+explicitly select `--production-api-version v2` only after owner authorization
+and verified v2 readiness. No automatic fallback is allowed.
+
+**Release constraint:** this exact currently reviewed wheel defaults to v1 on
+canonical production. A successful explicit production v2 witness records
+`production_witness_matches_sdk_default: false`; it is genuine compatibility
+evidence, **not** proof that the unconfigured SDK works on v2-only production.
+When legacy v1 is retired, keep publication blocked until a separately
+reviewed SDK default-v2 candidate is built and validated at its new exact SHA,
+then use a corresponding pinned witness helper/artifact. Keep explicit v1
+compatibility in code and isolated tests; do not pretend live v1 is available.
+Do not reuse this old artifact/receipt for a new release commit.
 
 Download the artifact named `sdk-release-51953949423-1` from the successful
 owner dispatch on GitHub Actions. The expected package SHA-256 manifest is
@@ -32,6 +44,7 @@ The private journal is durably created on a POSIX filesystem before any POST.
 ```sh
 python -I scripts/owner-evidence/live_sdk_receipt.py \
   --wheel /path/to/artifact/python/hookstride-0.2.0-py3-none-any.whl run \
+  --production-api-version v1 \
   --production-destination YOUR_OWN_PRODUCTION_TEST_DESTINATION_UUID \
   --development-destination YOUR_OWN_DEVELOPMENT_TEST_DESTINATION_UUID \
   --journal ./private-sdk-acceptance-journal.jsonl \
@@ -61,7 +74,8 @@ pairs complete. A successful acceptance is not proof of end receiver delivery.
 
 The final sanitized receipt contains exact SDK version/commit/build run/wheel
 hash, public API origins, real response statuses and normalized event state,
-SHA-256 event identity matching, TLS version and UTC time. No raw
+SHA-256 event identity matching, selected production version and its relationship to the reviewed
+SDK default, TLS version and UTC time. No raw
 credentials, destination/project IDs, idempotency keys, payloads, HTTP
 headers, or raw response. It stays below 64 KiB. Inspect and approve that
 actual receipt before attaching it to the immutable SDK release. The helper
