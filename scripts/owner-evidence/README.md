@@ -15,7 +15,7 @@ workflow, third-party receiver, or customer resource. An accepted synthetic
 new event can consume a credit; no paid upgrade, charge, or payment is
 requested. Do not execute while the service is resetting or before the actual
 production API version is independently verified. The default witness is
-legacy production v1 + development v2. If production is commissioned on v2,
+legacy production v1 + development v2 and the production client receives no API-version override. The v2 evidence schema records whether the selector was omitted. If production is commissioned on v2,
 explicitly select `--production-api-version v2` only after owner authorization
 and verified v2 readiness. No automatic fallback is allowed.
 
@@ -44,7 +44,6 @@ The private journal is durably created on a POSIX filesystem before any POST.
 ```sh
 python -I scripts/owner-evidence/live_sdk_receipt.py \
   --wheel /path/to/artifact/python/hookstride-0.2.0-py3-none-any.whl run \
-  --production-api-version v1 \
   --production-destination YOUR_OWN_PRODUCTION_TEST_DESTINATION_UUID \
   --development-destination YOUR_OWN_DEVELOPMENT_TEST_DESTINATION_UUID \
   --journal ./private-sdk-acceptance-journal.jsonl \

@@ -70,11 +70,12 @@ def tls_server(mode="good"):
 
 
 def receipt(results, production_version="v1"):
-    return {"schema": "hookstride-sdk-live-acceptance-v1", "sdk_commit": evidence.COMMIT, "sdk_version": evidence.VERSION,
+    return {"schema": "hookstride-sdk-live-acceptance-v2", "sdk_commit": evidence.COMMIT, "sdk_version": evidence.VERSION,
             "sdk_wheel_sha256": evidence.WHEEL_SHA256, "sdk_validation_run": evidence.VALIDATION_RUN,
             "owner_validation_run": evidence.BUILD_RUN, "generated_at": evidence.now(), "results": results,
             "no_automatic_retries": True, "no_replay": True, "production_api_version": production_version,
-            "sdk_default_production_api_version": "v1", "production_witness_matches_sdk_default": production_version == "v1"}
+            "sdk_default_production_api_version": "v1", "production_witness_matches_sdk_default": production_version == "v1",
+            "production_default_invocation": False}
 
 
 class EvidenceTests(unittest.TestCase):
@@ -87,6 +88,16 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(trace[0][3], "1" if version == "v2" else None)
                 self.assertEqual(trace[0][2]["payload"], PAYLOAD)
                 self.assertNotIn(KEY, json.dumps(result)); self.assertNotIn(DEST_ID, json.dumps(result)); self.assertNotIn(IDEMPOTENCY, json.dumps(result)); self.assertNotIn(EVENT_ID, json.dumps(result)); self.assertNotIn("fixture-only", json.dumps(result))
+
+    def test_default_production_witness_omits_selector(self):
+        with tls_server() as trace, tempfile.TemporaryFile(mode="w+") as journal:
+            original = hookstride.Hookstride
+            with patch.object(hookstride, "Hookstride", wraps=original) as constructor:
+                result = evidence.run_pair(hookstride, "production", KEY, DEST_ID, IDEMPOTENCY, PAYLOAD, journal, "v1", True)
+                self.assertNotIn("api_version", constructor.call_args.kwargs)
+            self.assertEqual(len(trace), 2)
+            self.assertEqual(trace[0][0], "/api/v1/events/")
+            self.assertEqual(result["api_version"], "v1")
 
     def test_explicit_production_v2_witness_does_not_claim_default_v2(self):
         results = []
