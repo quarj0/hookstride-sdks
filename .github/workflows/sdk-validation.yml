@@ -337,6 +337,8 @@ jobs:
           package-manager-cache: false
       - name: Test release safety gates
         run: python -m unittest discover -s scripts/tests -v
+      - name: Verify owner-local acceptance helper against isolated loopback TLS only
+        run: python scripts/owner-evidence/test_live_sdk_receipt.py
       - name: Verify exact artifact contents, installed HTTPS and immutable manifest
         run: |
           set -euo pipefail
