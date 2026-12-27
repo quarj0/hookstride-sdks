@@ -22,6 +22,7 @@ GO_MODULE = "github.com/" + REPO + "/sdk/go"
 GO_TAG = "sdk/go/v" + VERSION
 GITHUB = "https://api.github.com/repos/" + REPO
 ENVIRONMENTS = {"python": "sdk-pypi", "npm": "sdk-npm"}
+FIRST_STABLE_RELEASE_DATE = dt.date(2027, 1, 1)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -367,6 +368,21 @@ def verify_go(sha):
         print("Verified exact public Go module", data["Version"], data["Sum"])
 
 
+def require_registry_write_date(action, *, publish_python=False, stage_npm=False, now=None):
+    """The approved first stable package release cannot write before Jan 1 UTC.
+
+    Untagged builds and public read-only namespace/Go checks remain available.
+    Future stable versions are not constrained by this one-time release date.
+    """
+    write_requested = (
+        publish_python or stage_npm or action in {"publish-python", "stage-npm"}
+    )
+    if VERSION == "0.2.0" and write_requested:
+        current = dt.datetime.now(dt.timezone.utc) if now is None else now
+        require(current.astimezone(dt.timezone.utc).date() >= FIRST_STABLE_RELEASE_DATE,
+                "First stable SDK registry publication is not authorized before January 1, 2027 UTC")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["preflight", "publish-python", "stage-npm", "verify-go", "npm-first-check"])
@@ -382,6 +398,7 @@ def main():
         check_registry("npm", first=True)
         print("npm name is not currently registered; ownership is still unverified.")
         return
+    require_registry_write_date(args.action, publish_python=args.publish_python, stage_npm=args.stage_npm)
     sha = owner_context()
     mutation = args.publish_python or args.stage_npm or args.verify_go or args.action != "preflight"
     if mutation:

@@ -35,7 +35,8 @@ All SDKs are server-side. Use project-scoped delivery keys to submit events and 
 Python and the shared Node.js/TypeScript package have stable 0.2.0 source metadata; Go uses the exact reviewed module and a module-specific tag. **No package name is claimed or published by source preparation.** The priority workflow remains independent of separately prepared Rust/Java/PHP/Ruby/C++ registry gates; each registry requires actual authorization and verification.
 
 The owner-only `.github/workflows/sdk-release.yml` workflow runs on GitHub-hosted
-runners. Dispatch without a release tag or package flags to validate and build
+runners. First stable Python upload and npm staging requests fail closed before
+January 1, 2027 UTC; validation-only and public read-only checks remain available. Dispatch without a release tag or package flags to validate and build
 the wheel, source distribution and npm tarball. It returns a public artifact
 bundle with an exact source identity and SHA-256 manifest; it does not upload
 to a registry or create tags. All release jobs verify the same manifest and
