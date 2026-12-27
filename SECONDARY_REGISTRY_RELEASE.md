@@ -57,7 +57,7 @@ authorized account configuration.
 - The owner-only workflow `.github/workflows/sdk-ruby-release.yml` has no push,
   tag or pull-request trigger, no long-lived registry token and defaults to
   no upload. A true publish request requires fresh owner dispatch, exact main +
-  immutable stable release with existing production/dev witness, exact successful
+  immutable stable release with existing production/dev witness bound to its native owner-tested wheel artifact (no public PyPI dependency), no publication before January 1, 2027 UTC, exact successful
   secondary validation, separately approved gem SHA bound to the uniquely identified native validation artifact and its exact SHA256SUMS, configured environment and
   native approval, a still-unclaimed first gem, and a configured pending
   publisher ID. No automatic retry of a push.
@@ -65,7 +65,7 @@ authorized account configuration.
 **Owner setup, separately authorized:**
 
 1. Create/account-access RubyGems with MFA and verify the proposed gem name.
-2. On your [Pending Trusted Publishers](https://rubygems.org/profile/pending_trusted_publishers)
+2. On your [Pending Trusted Publishers](https://rubygems.org/profile/oidc/pending_trusted_publishers)
    page, configure `hookstride`, repository owner `quarj0`, repository
    `hookstride-sdks`, workflow filename `sdk-ruby-release.yml`, environment
    `sdk-rubygems`. See [new-gem trusted publishing](https://guides.rubygems.org/trusted-publishing/pushing-a-new-gem/).

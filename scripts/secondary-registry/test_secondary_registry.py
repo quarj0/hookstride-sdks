@@ -34,14 +34,14 @@ class RubyReleaseGateTests(unittest.TestCase):
         artifact = {"id": 99, "name": "hookstride-ruby-candidate-1234-2", "expired": False,
                     "size_in_bytes": 126, "digest": "sha256:" + "1"*64,
                     "workflow_run": {"id": 1234, "head_sha": sha}}
-        with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [artifact]}]):
+        with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [artifact], "total_count": 1}]):
             self.assertEqual(ruby.check_validation("1234", sha), 99)
         for bad in [dict(artifact, expired=True), dict(artifact, digest=""), dict(artifact, name="other"),
                     dict(artifact, workflow_run={"id": 1235, "head_sha": sha})]:
-            with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [bad]}]):
+            with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [bad], "total_count": 1}]):
                 with self.assertRaises(RuntimeError):
                     ruby.check_validation("1234", sha)
-        with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [artifact, artifact]}]):
+        with patch.object(ruby.guard, "get_json", side_effect=[run, jobs, {"artifacts": [artifact, artifact], "total_count": 2}]):
             with self.assertRaises(RuntimeError):
                 ruby.check_validation("1234", sha)
         with patch.object(ruby.guard, "get_json", return_value=dict(run, head_sha="b"*40)):
@@ -50,6 +50,32 @@ class RubyReleaseGateTests(unittest.TestCase):
         with patch.object(ruby.guard, "get_json", side_effect=[run, dict(jobs, total_count=1)]):
             with self.assertRaises(RuntimeError):
                 ruby.check_validation("1234", sha)
+
+    def test_common_owner_witness_requires_exact_validation_only_artifact(self):
+        sha, digest, receipt_hash = "a"*40, "d"*64, "b"*64
+        release = {"tag_name": "sdk-v0.2.0", "immutable": True, "draft": False,
+                   "author": {"login": "quarj0"}, "body": f"Hookstride-Release-Evidence: {sha} 12 {receipt_hash}",
+                   "assets": [{"name": "live-acceptance-evidence.json", "state": "uploaded",
+                               "digest": "sha256:" + receipt_hash, "size": 200}]}
+        run = {"head_sha": sha, "head_branch": "main", "status": "completed", "conclusion": "success",
+               "path": ".github/workflows/sdk-release.yml", "event": "workflow_dispatch",
+               "actor": {"login": "quarj0"}, "triggering_actor": {"login": "quarj0"},
+               "repository": {"full_name": ruby.guard.REPO}, "run_attempt": 1}
+        jobs = {"total_count": 2, "jobs": [{"name": "build", "status": "completed", "conclusion": "success"},
+                                         {"name": "publish_python", "status": "completed", "conclusion": "skipped"}]}
+        artifact = {"id": 100, "name": "sdk-release-13-1", "expired": False, "size_in_bytes": 1000,
+                    "digest": "sha256:" + "3"*64, "workflow_run": {"id": 13, "head_sha": sha}}
+        with patch.object(ruby.guard, "download_evidence_asset", return_value={"owner_validation_run": 13}), \
+             patch.object(ruby.guard, "validate_receipt_content", return_value=digest):
+            with patch.object(ruby.guard, "get_json", side_effect=[release, run, jobs, {"artifacts": [artifact], "total_count": 1}]):
+                self.assertEqual(ruby.check_owner_witness(sha, "sdk-v0.2.0", digest), ("13", 100))
+            with patch.object(ruby.guard, "get_json", side_effect=[release, dict(run, head_sha="c"*40)]):
+                with self.assertRaises(RuntimeError):
+                    ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
+            bad_jobs = {"total_count": 2, "jobs": [jobs["jobs"][0], dict(jobs["jobs"][1], conclusion="success")]}
+            with patch.object(ruby.guard, "get_json", side_effect=[release, run, bad_jobs]):
+                with self.assertRaises(RuntimeError):
+                    ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
 
     def test_reviewed_artifact_bytes_and_manifest_bound_to_owner_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
