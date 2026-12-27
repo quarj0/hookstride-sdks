@@ -11,6 +11,9 @@ mkdir -p "$out/python" "$out/node"
 commit="$(git rev-parse HEAD)"
 export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
 uv build --no-sources --build-constraints scripts/sdk-build-constraints.txt --require-hashes sdk/python --out-dir "$out/python"
+# Setuptools sdists otherwise retain checkout/build timestamps and owner IDs
+# even with SOURCE_DATE_EPOCH. Normalize metadata only, not member content.
+python scripts/normalize_python_sdist.py "$out/python/hookstride-0.2.0.tar.gz"
 # uv creates an output-directory ignore marker; never ship it as an artifact.
 if [[ -f "$out/python/.gitignore" ]]; then
     test "$(cat "$out/python/.gitignore")" = "*"
