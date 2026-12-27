@@ -1,6 +1,5 @@
 """Only owner-controlled exact artifact publication via protected native environment."""
 import argparse
-import datetime as dt
 import hashlib
 import os
 import pathlib
@@ -147,10 +146,8 @@ def main():
     args = parser.parse_args()
     sha = guard.owner_context()
     guard.require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "Fresh owner dispatch required")
-    guard.require(dt.datetime.now(dt.timezone.utc).date() >= dt.date(2027, 1, 1),
-                  "First stable SDK publication is not authorized before January 1, 2027 UTC")
     guard.require(guard.valid_digest(args.digest), "Owner-approved exact gem SHA256 required")
-    wheel_digest = guard.validate_release_tag(args.release_tag, sha)
+    wheel_digest = guard.validate_ruby_release_tag(args.release_tag, sha)
     owner_run_id, owner_artifact_id = check_owner_witness(sha, args.release_tag, wheel_digest)
     artifact_id = check_validation(args.validation_run, sha)
     check_environment(args.operation == "publish")

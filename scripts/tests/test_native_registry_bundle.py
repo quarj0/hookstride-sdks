@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from prepare_maven_central_bundle import ARTIFACTS, LAYOUT, sign_bundle, verified_files
+from prepare_maven_central_bundle import ARTIFACTS, LAYOUT, sign_bundle, validate_primary_signature, verified_files
 
 
 class OwnerBundleTests(unittest.TestCase):
@@ -61,6 +61,19 @@ class OwnerBundleTests(unittest.TestCase):
             sign_bundle(contents, "1234ABCD", self.root / "absent")
         self.assertFalse((self.root / "absent").exists())
 
+    def test_validsig_requires_actual_primary_not_selected_subkey_or_missing_primary(self):
+        primary, subkey = "A"*40, "B"*40
+        def proof(signer, owner):
+            return f"[GNUPG:] VALIDSIG {signer} 2026-12-27 1234 0 4 0 22 10 00 {owner}"
+        validate_primary_signature(proof(primary, primary), primary)
+        for invalid, fingerprint in (
+            (proof(subkey, primary), primary), (proof(subkey, primary), subkey),
+            (proof(primary, subkey), primary), (proof(primary, ""), primary),
+            (proof(primary, primary) + "\n" + proof(primary, primary), primary),
+        ):
+            with self.assertRaises(ValueError):
+                validate_primary_signature(invalid, fingerprint)
+
     @unittest.skipUnless(shutil.which("gpg"), "requires local GPG")
     def test_real_local_signing_bundle_exact_layout_and_checksums(self):
         contents = verified_files(self.artifacts, self.digest, self.sha)
@@ -76,6 +89,22 @@ class OwnerBundleTests(unittest.TestCase):
                                            text=True)
             fingerprint = next(line.split(":")[9] for line in keys.splitlines()
                                if line.startswith("fpr:"))
+            # A signing subkey must not silently replace the primary,
+            # and the owner cannot select a subkey fingerprint for Central.
+            subprocess.run([
+                "gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+                "--quick-add-key", fingerprint, "ed25519", "sign", "1d",
+            ], check=True, capture_output=True)
+            keys = subprocess.check_output([
+                "gpg", "--batch", "--with-colons", "--with-subkey-fingerprints", "--list-keys",
+            ], text=True)
+            fingerprints = [line.split(":")[9] for line in keys.splitlines() if line.startswith("fpr:")]
+            self.assertEqual(len(fingerprints), 2)
+            self.assertEqual(fingerprints[0], fingerprint)
+            subkey_bundle = self.root / "subkey.zip"
+            with self.assertRaises(ValueError):
+                sign_bundle(contents, fingerprints[1], subkey_bundle)
+            self.assertFalse(subkey_bundle.exists())
             bundle = self.root / "verified.zip"
             sign_bundle(contents, fingerprint, bundle)
             with zipfile.ZipFile(bundle) as archive:

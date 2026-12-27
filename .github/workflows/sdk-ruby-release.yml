@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing approved immutable sdk-v0.2.0 release tag
+        description: Existing approved immutable ruby-v0.2.0 RubyGems-only release tag
         required: true
         type: string
       secondary_validation_run:

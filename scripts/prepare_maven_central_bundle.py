@@ -51,6 +51,14 @@ def verified_files(directory, expected_digest, source_sha):
     return {name: contents[name] for name in ARTIFACTS}
 
 
+def validate_primary_signature(status, fingerprint):
+    valid = [line.split() for line in status.splitlines()
+             if line.startswith("[GNUPG:] VALIDSIG ")]
+    require(len(valid) == 1 and len(valid[0]) >= 12 and
+            valid[0][2] == valid[0][-1] == fingerprint,
+            "Signature is not from the approved primary key fingerprint")
+
+
 def sign_bundle(contents, fingerprint, output):
     require(re.fullmatch(r"[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}", fingerprint),
             "Use a full signing-key fingerprint, never an email or short ID")
@@ -68,16 +76,16 @@ def sign_bundle(contents, fingerprint, output):
                 signature = file.with_suffix(file.suffix + ".asc")
                 local_gpg = ["gpg", "--no-options", "--auto-key-locate", "local",
                              "--no-auto-key-retrieve", "--no-auto-key-import", "--disable-dirmngr"]
-                subprocess.run([*local_gpg, "--local-user", fingerprint, "--armor", "--detach-sign",
+                # Central requires signatures made by the primary key. The
+                # exclamation mark prevents GPG silently selecting a signing
+                # subkey; never alter or delete any owner key.
+                subprocess.run([*local_gpg, "--local-user", fingerprint + "!", "--armor", "--detach-sign",
                                 "--output", str(signature), str(file)], check=True)
                 signed = read_bounded(signature, 64 * 1024)
                 check = subprocess.run([*local_gpg, "--batch", "--status-fd=1", "--verify",
                                         str(signature), str(file)], check=True, capture_output=True,
                                        text=True)
-                valid = [line.split() for line in check.stdout.splitlines()
-                         if line.startswith("[GNUPG:] VALIDSIG ")]
-                require(len(valid) == 1 and fingerprint in (valid[0][2], valid[0][-1]),
-                        "Signature is not from the approved full fingerprint")
+                validate_primary_signature(check.stdout, fingerprint)
                 archive.writestr(LAYOUT + name, content)
                 archive.writestr(LAYOUT + name + ".asc", signed)
                 # Central requires MD5 and SHA1 transport checksums; SHA256 and
