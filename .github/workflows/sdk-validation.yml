@@ -345,3 +345,15 @@ jobs:
           digest="$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)"
           python scripts/verify_priority_artifacts.py verify "$out" "$(git rev-parse HEAD)" "$digest"
           python scripts/test_artifact_tamper.py "$out" "$(git rev-parse HEAD)" "$digest"
+      - name: Rebuild from an independent pristine checkout and require byte identity
+        run: |
+          set -euo pipefail
+          first="$RUNNER_TEMP/priority-release-artifacts"
+          source="$RUNNER_TEMP/priority-rebuilt-source"
+          second="$RUNNER_TEMP/priority-rebuilt-artifacts"
+          git worktree add --detach "$source" "$(git rev-parse HEAD)"
+          (cd "$source" && bash scripts/build_priority_release.sh "$second")
+          cmp "$first/SHA256SUMS" "$second/SHA256SUMS"
+          for artifact in python/hookstride-0.2.0-py3-none-any.whl python/hookstride-0.2.0.tar.gz node/hookstride-0.2.0.tgz; do
+            cmp "$first/$artifact" "$second/$artifact"
+          done
