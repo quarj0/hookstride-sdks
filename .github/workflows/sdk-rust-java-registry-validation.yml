@@ -1,0 +1,90 @@
+name: Rust and Java registry artifacts (no publication)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'sdk/rust/**'
+      - 'sdk/java/**'
+      - 'scripts/verify_native_registry_artifacts.py'
+      - 'scripts/prepare_maven_central_bundle.py'
+      - 'scripts/tests/test_native_registry_bundle.py'
+      - '.github/workflows/sdk-rust-java-registry-validation.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'sdk/rust/**'
+      - 'sdk/java/**'
+      - 'scripts/verify_native_registry_artifacts.py'
+      - 'scripts/prepare_maven_central_bundle.py'
+      - 'scripts/tests/test_native_registry_bundle.py'
+      - '.github/workflows/sdk-rust-java-registry-validation.yml'
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rust:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - name: Build, test and verify crate without registry credentials or upload
+        working-directory: sdk/rust
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          cargo test --locked
+          python3 ../../fixtures/java_rust_https.py rust Cargo.toml
+          cargo package --locked --allow-dirty
+          cargo test --locked --manifest-path target/package/hookstride-0.2.0/Cargo.toml
+          out="$RUNNER_TEMP/rust-registry"
+          mkdir "$out"
+          cp target/package/hookstride-0.2.0.crate Cargo.lock "$out/"
+          python3 ../../scripts/verify_native_registry_artifacts.py rust "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-registry-validation
+          path: ${{ runner.temp }}/rust-registry/
+          if-no-files-found: error
+  java:
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test offline bundle and synthetic GPG signatures
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p test_native_registry_bundle.py -v
+      - name: Build binary, exact sources and real Javadoc without deploying
+        working-directory: sdk/java
+        run: |
+          set -euo pipefail
+          mvn --batch-mode --no-transfer-progress -Pregistry-package clean verify
+          mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath
+          cp="target/hookstride-java-0.2.0.jar:$(cat target/runtime-classpath)"
+          javac --release 17 -encoding UTF-8 -cp "$cp" -d target consumer/ConsumerSmoke.java consumer/CompatibilitySmoke.java
+          java -cp "$cp:target" ConsumerSmoke
+          python3 ../../fixtures/java_rust_https.py java "$cp:target"
+          out="$RUNNER_TEMP/java-registry"
+          mkdir "$out"
+          cp target/hookstride-java-0.2.0{,-sources,-javadoc}.jar "$out/"
+          cp pom.xml "$out/hookstride-java-0.2.0.pom"
+          python3 ../../scripts/verify_native_registry_artifacts.py java "$out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: java-registry-validation
+          path: ${{ runner.temp }}/java-registry/
+          if-no-files-found: error
