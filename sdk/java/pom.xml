@@ -91,7 +91,9 @@
             <artifactId>maven-javadoc-plugin</artifactId>
             <version>3.12.0</version>
             <configuration>
+              <outputDirectory>${project.build.directory}/registry-javadoc</outputDirectory>
               <detectJavaApiLink>false</detectJavaApiLink>
+              <offline>true</offline>
               <notimestamp>true</notimestamp>
               <doclint>none</doclint>
               <locale>en_US</locale>

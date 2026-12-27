@@ -66,9 +66,12 @@ def sign_bundle(contents, fingerprint, output):
                 file.write_bytes(content)
                 file.chmod(0o400)
                 signature = file.with_suffix(file.suffix + ".asc")
-                subprocess.run(["gpg", "--local-user", fingerprint, "--armor", "--detach-sign",
+                local_gpg = ["gpg", "--no-options", "--auto-key-locate", "local",
+                             "--no-auto-key-retrieve", "--no-auto-key-import", "--disable-dirmngr"]
+                subprocess.run([*local_gpg, "--local-user", fingerprint, "--armor", "--detach-sign",
                                 "--output", str(signature), str(file)], check=True)
-                check = subprocess.run(["gpg", "--batch", "--status-fd=1", "--verify",
+                signed = read_bounded(signature, 64 * 1024)
+                check = subprocess.run([*local_gpg, "--batch", "--status-fd=1", "--verify",
                                         str(signature), str(file)], check=True, capture_output=True,
                                        text=True)
                 valid = [line.split() for line in check.stdout.splitlines()
@@ -76,7 +79,7 @@ def sign_bundle(contents, fingerprint, output):
                 require(len(valid) == 1 and fingerprint in (valid[0][2], valid[0][-1]),
                         "Signature is not from the approved full fingerprint")
                 archive.writestr(LAYOUT + name, content)
-                archive.writestr(LAYOUT + name + ".asc", signature.read_bytes())
+                archive.writestr(LAYOUT + name + ".asc", signed)
                 # Central requires MD5 and SHA1 transport checksums; SHA256 and
                 # SHA512 are included as well. Signatures establish authenticity.
                 for algorithm in ("md5", "sha1", "sha256", "sha512"):

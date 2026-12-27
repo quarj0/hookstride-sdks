@@ -32,7 +32,7 @@ and [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
 require an API token for the first crates.io release; trusted publishing is
 available after the crate exists. No secret in chat, source or workflow.
 Owner-only on Jan 1 or later, after the exact artifact and release are approved:
-use the same reviewed main checkout, locked dependencies and Cargo toolchain as
+use the same reviewed main checkout, locked dependencies and Rust/Cargo 1.101.0 as
 the hosted validation, `cargo package --locked` or
 `cargo publish --locked --dry-run` with no credentials. Verify crate bytes against
 the reviewed artifact; an unexpected difference is a blocker, not an invitation
