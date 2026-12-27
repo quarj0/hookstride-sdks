@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing published SDK stable release tag (sdk-v0.2.0); empty validates only"
+        description: "Existing immutable registry-specific or aggregate stable tag; empty validates only"
         type: string
         required: false
       publish_python:
