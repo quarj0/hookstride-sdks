@@ -1,6 +1,6 @@
 # Hookstride SDK for Java
 
-Submit events from Java and authenticate signed deliveries. Requires Java 17+ and Maven. This preview is not published to Maven Central.
+Submit events from Java and authenticate signed deliveries. Requires Java 17+ and Maven. The 0.2.0 source package is not yet published to Maven Central.
 
 From a checkout, run `mvn -f sdk/java/pom.xml install`, then add the locally installed dependency:
 
@@ -8,7 +8,7 @@ From a checkout, run `mvn -f sdk/java/pom.xml install`, then add the locally ins
 <dependency>
   <groupId>com.hookstride</groupId>
   <artifactId>hookstride-java</artifactId>
-  <version>0.2.0-rc.1</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
@@ -29,7 +29,7 @@ System.out.println(event.eventId());
 
 Use a server-side project **delivery API key** and a destination from the same project. Use the same idempotency key and event data when retrying a timeout. A successful submission is acceptance, not delivery to your receiver. `event.created()` distinguishes a new event from an existing event returned on retry. `HookstrideException.status()` exposes an HTTP rejection, such as 409 if the key was already used for different data. The SDK does not retry automatically.
 
-`new HookstrideClient(key)` defaults to production API v2 in this candidate. Production use and publication await verified v2 cutover. `new HookstrideClient(key, URI.create("https://api-dev.hookstride.com"))` selects API v2 for development. Other trusted HTTPS origins default to v1. Explicitly select a compatible version with `new HookstrideClient(key, origin, "v2")` (or `"v1"`; import `java.net.URI`). No fallback to another version. The serialized UTF-8 JSON payload is limited to 64 KiB on v1 or 256 KiB on v2.
+`new HookstrideClient(key)` defaults to production API v2. Registry publication remains separate from source validation. `new HookstrideClient(key, URI.create("https://api-dev.hookstride.com"))` selects API v2 for development. Other trusted HTTPS origins default to v1. Explicitly select a compatible version with `new HookstrideClient(key, origin, "v2")` (or `"v1"`; import `java.net.URI`). No fallback to another version. The serialized UTF-8 JSON payload is limited to 64 KiB on v1 or 256 KiB on v2.
 
 ## Authenticate a delivery
 
