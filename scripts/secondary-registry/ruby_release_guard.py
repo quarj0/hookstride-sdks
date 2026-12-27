@@ -102,7 +102,9 @@ def check_owner_witness(sha, tag, expected_wheel_digest):
     jobs = guard.get_json(url + "/jobs?per_page=100&filter=latest", github=True)
     items = jobs.get("jobs", [])
     build = [item for item in items if item.get("name") == "build"]
-    guard.require(jobs.get("total_count") == len(items) and len(build) == 1 and
+    required_jobs = {"build", "publish_python", "stage_npm", "verify_go"}
+    guard.require(jobs.get("total_count") == len(items) == len(required_jobs) and
+                  {item.get("name") for item in items} == required_jobs and len(build) == 1 and
                   build[0].get("status") == "completed" and build[0].get("conclusion") == "success" and
                   all(item.get("status") == "completed" and item.get("conclusion") == "skipped"
                       for item in items if item is not build[0]),

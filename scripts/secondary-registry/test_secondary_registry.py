@@ -61,8 +61,9 @@ class RubyReleaseGateTests(unittest.TestCase):
                "path": ".github/workflows/sdk-release.yml", "event": "workflow_dispatch",
                "actor": {"login": "quarj0"}, "triggering_actor": {"login": "quarj0"},
                "repository": {"full_name": ruby.guard.REPO}, "run_attempt": 1}
-        jobs = {"total_count": 2, "jobs": [{"name": "build", "status": "completed", "conclusion": "success"},
-                                         {"name": "publish_python", "status": "completed", "conclusion": "skipped"}]}
+        jobs = {"total_count": 4, "jobs": [{"name": "build", "status": "completed", "conclusion": "success"},
+                 *({"name": name, "status": "completed", "conclusion": "skipped"}
+                   for name in ("publish_python", "stage_npm", "verify_go"))]}
         artifact = {"id": 100, "name": "sdk-release-13-1", "expired": False, "size_in_bytes": 1000,
                     "digest": "sha256:" + "3"*64, "workflow_run": {"id": 13, "head_sha": sha}}
         with patch.object(ruby.guard, "download_evidence_asset", return_value={"owner_validation_run": 13}), \
@@ -72,10 +73,15 @@ class RubyReleaseGateTests(unittest.TestCase):
             with patch.object(ruby.guard, "get_json", side_effect=[release, dict(run, head_sha="c"*40)]):
                 with self.assertRaises(RuntimeError):
                     ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
-            bad_jobs = {"total_count": 2, "jobs": [jobs["jobs"][0], dict(jobs["jobs"][1], conclusion="success")]}
-            with patch.object(ruby.guard, "get_json", side_effect=[release, run, bad_jobs]):
-                with self.assertRaises(RuntimeError):
-                    ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
+            for bad_jobs in (
+                {"total_count": 4, "jobs": [jobs["jobs"][0], dict(jobs["jobs"][1], conclusion="success"),
+                                            *jobs["jobs"][2:]]},
+                {"total_count": 1, "jobs": [jobs["jobs"][0]]},
+                {"total_count": 4, "jobs": [*jobs["jobs"][:3], jobs["jobs"][1]]},
+            ):
+                with patch.object(ruby.guard, "get_json", side_effect=[release, run, bad_jobs]):
+                    with self.assertRaises(RuntimeError):
+                        ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
 
     def test_reviewed_artifact_bytes_and_manifest_bound_to_owner_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
