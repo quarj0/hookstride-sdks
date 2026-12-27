@@ -139,6 +139,43 @@ class ReleaseGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.validate_ruby_release_tag(guard.RUBY_RELEASE_TAG, sha)
 
+    @patch.object(guard, "validate_live_v2_health")
+    @patch.object(guard, "validate_release_evidence", return_value="d"*64)
+    @patch.object(guard, "live_ref_commit", return_value="a"*40)
+    @patch.object(guard, "git", return_value="a"*40)
+    @patch.object(guard, "get_json")
+    def test_single_priority_registry_tag_requires_exact_immutable_marker_and_scope(self, get_json, git, live, evidence, health):
+        sha = "a"*40
+        for registry, tag in guard.PRIORITY_RELEASE_TAGS.items():
+            marker = guard.PRIORITY_RELEASE_MARKERS[registry]
+            release = {"tag_name": tag, "draft": False, "prerelease": False,
+                       "immutable": True, "published_at": "2026-12-27T19:00:00Z",
+                       "author": {"login": "quarj0"}, "body": "Hookstride-Release-Registry: " + marker}
+            get_json.return_value = release
+            self.assertEqual(guard.validate_priority_release_tag(tag, sha, {registry}), "d"*64)
+            self.assertEqual(guard.validate_priority_release_tag(tag, sha, set()), "d"*64)
+            with self.assertRaises(RuntimeError):
+                guard.validate_release_tag(tag, sha)
+            with self.assertRaises(RuntimeError):
+                guard.validate_ruby_release_tag(tag, sha)
+            for other in set(guard.PRIORITY_RELEASE_TAGS) - {registry}:
+                for requested in ({other}, {registry, other}):
+                    with self.assertRaises(RuntimeError):
+                        guard.validate_priority_release_tag(tag, sha, requested)
+            for body in ("", "Hookstride-Release-Registry: rubygems", release["body"] + "\n" + release["body"]):
+                get_json.return_value = release | {"body": body}
+                with self.assertRaises(RuntimeError):
+                    guard.validate_priority_release_tag(tag, sha, {registry})
+            get_json.return_value = release | {"immutable": False}
+            with self.assertRaises(RuntimeError):
+                guard.validate_priority_release_tag(tag, sha, {registry})
+            with patch.object(guard, "VERSION", "0.3.0"), self.assertRaises(RuntimeError):
+                guard.validate_priority_release_tag(tag, sha, {registry})
+        for wrong in (guard.RUBY_RELEASE_TAG, guard.GO_TAG, "v0.2.0", "python-v0.2.1"):
+            with self.assertRaises(RuntimeError):
+                guard.validate_priority_release_tag(wrong, sha, {"python"})
+        self.assertTrue(evidence.called and health.called)
+
     @patch.object(guard.urllib.request, "build_opener")
     def test_live_v2_health_rejects_contradictory_marker_and_wrong_version(self, opener):
         response = opener.return_value.open.return_value.__enter__.return_value
@@ -345,6 +382,35 @@ class FirstStableDateTests(unittest.TestCase):
             guard.require_registry_write_date(action, now=before)
         with patch.object(guard, "VERSION", "0.3.0"):
             guard.require_registry_write_date("publish-python", now=before)
+
+    def test_early_exceptions_bind_single_registry_and_never_aggregate_or_wrong_version(self):
+        import datetime as dt
+        before = dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc)
+        after = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)
+        for registry, action, flags in (
+            ("python", "publish-python", {"publish_python": True}),
+            ("npm", "stage-npm", {"stage_npm": True}),
+            ("go", "verify-go", {"verify_go": True}),
+        ):
+            tag = guard.PRIORITY_RELEASE_TAGS[registry]
+            guard.require_registry_write_date(action, release_tag=tag, now=before)
+            guard.require_registry_write_date("preflight", release_tag=tag, now=before, **flags)
+            guard.require_registry_write_date("preflight", release_tag=tag, now=before)
+            for other in set(guard.PRIORITY_RELEASE_TAGS) - {registry}:
+                wrong = guard.PRIORITY_RELEASE_TAGS[other]
+                for now in (before, after):
+                    with self.assertRaises(RuntimeError):
+                        guard.require_registry_write_date(action, release_tag=wrong, now=now)
+            for wrong in (guard.RELEASE_TAG, guard.RUBY_RELEASE_TAG, guard.GO_TAG):
+                with self.assertRaises(RuntimeError):
+                    guard.require_registry_write_date("preflight", release_tag=wrong, now=before, **flags)
+        with self.assertRaises(RuntimeError):
+            guard.require_registry_write_date("preflight", release_tag=guard.RELEASE_TAG, now=before)
+        with self.assertRaises(RuntimeError):
+            guard.require_registry_write_date("preflight", release_tag=guard.PRIORITY_RELEASE_TAGS["python"],
+                                              publish_python=True, stage_npm=True, now=before)
+        guard.require_registry_write_date("preflight", release_tag=guard.RELEASE_TAG,
+                                         publish_python=True, stage_npm=True, now=after)
 
 
 if __name__ == "__main__":
