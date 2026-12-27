@@ -41,6 +41,7 @@ def normalize(path: Path, epoch: int) -> None:
                 or len(members) >= MAX_MEMBERS
                 or member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}
                 or any(ord(character) < 32 or ord(character) > 126 for character in name)
+                or member.sparse is not None
                 or member.size < 0
             ):
                 raise ValueError("Unexpected path or archive member in local sdist.")

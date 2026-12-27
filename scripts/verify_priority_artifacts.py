@@ -68,6 +68,7 @@ def inspect_wheel(path, commit):
 
 MAX_TAR_BYTES = 20 * 1024 * 1024
 MAX_TAR_MEMBERS = 512
+MAX_TAR_LOGICAL_BYTES = 16 * 1024 * 1024
 
 
 def bounded_tar(path):
@@ -84,6 +85,7 @@ def tar_files(archive, *, require_dirs=False):
     folded = set()
     files = set()
     directories = set()
+    logical_bytes = 0
     for member in archive:
         name = member_path(member.name)
         require(
@@ -96,8 +98,11 @@ def tar_files(archive, *, require_dirs=False):
             and all(32 <= ord(character) <= 126 for character in name),
             "Unsafe archive member normalization",
         )
-        require(member.type in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE},
-                "Archive has links or special files")
+        require(member.type in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}
+                and member.sparse is None, "Archive has links, sparse or special files")
+        require(member.size >= 0, "Archive has invalid logical size")
+        logical_bytes += member.size
+        require(logical_bytes <= MAX_TAR_LOGICAL_BYTES, "Archive exceeds logical size bound")
         seen.add(name)
         folded.add(name.casefold())
         if member.isfile():

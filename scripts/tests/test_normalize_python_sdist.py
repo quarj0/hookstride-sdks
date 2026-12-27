@@ -82,6 +82,31 @@ class DeterministicSDist(unittest.TestCase):
                 with self.assertRaises(ValueError), VERIFY.bounded_tar(p) as source:
                     VERIFY.tar_files(source, require_dirs=True)
 
+    def test_sparse_pax_logical_expansion_rejected_before_extracting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "sparse.tar.gz"
+            with tarfile.open(p, "w:gz", format=tarfile.PAX_FORMAT) as archive:
+                root = tarfile.TarInfo(ROOT)
+                root.type = tarfile.DIRTYPE
+                archive.addfile(root)
+                member = tarfile.TarInfo(ROOT + "/README.md")
+                member.size = 1
+                member.pax_headers = {
+                    "GNU.sparse.map": "0,1",
+                    "GNU.sparse.size": str(30 * 1024 * 1024),
+                }
+                archive.addfile(member, io.BytesIO(b"x"))
+            before = p.read_bytes()
+            with VERIFY.bounded_tar(p) as source:
+                parsed = source.getmember(ROOT + "/README.md")
+                self.assertIsNotNone(parsed.sparse)
+                self.assertEqual(parsed.size, 30 * 1024 * 1024)
+            with self.assertRaises(ValueError):
+                NORMALIZE.normalize(p, 1)
+            self.assertEqual(p.read_bytes(), before)
+            with self.assertRaises(ValueError), VERIFY.bounded_tar(p) as source:
+                VERIFY.tar_files(source, require_dirs=True)
+
     def test_whole_decompressed_stream_bound_includes_extended_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory) / "excessive.tar.gz"
