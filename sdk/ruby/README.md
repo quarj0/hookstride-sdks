@@ -7,7 +7,7 @@ Send events from a Ruby server and verify deliveries on a webhook receiver. Requ
 ```sh
 cd sdk/ruby
 gem build hookstride.gemspec
-gem install --local hookstride-0.2.0.pre.1.gem
+gem install --local hookstride-0.2.0.gem
 ```
 
 In a Bundler project, use a local path dependency until publication.

@@ -1,6 +1,6 @@
 # SDK distribution candidate
 
-This is a **non-publishing** release candidate for API v1 and v2 with production-compatible defaults. The JavaScript package includes TypeScript declarations; do not maintain duplicate JS and TS SDKs. Existing permanent Go tags are unchanged. The CLI is a separate distribution. This source-only candidate changes canonical production and development defaults to API v2. Do not merge or publish it until production v2 is independently verified. Other trusted origins still default to v1 unless the caller explicitly selects a version. Existing Go v0.1.0 publication is unchanged; earlier default-v1 0.2.0 artifacts must be superseded by a fresh exact-main build and review.
+All eight SDK sources default to API v2 for canonical production and development, with explicit API v1 compatibility retained for supported origins. JavaScript includes TypeScript declarations; the CLI is separate. Production v2 commissioning does not populate package registries. Stable source metadata and registry-form artifacts are preparation for the owner-approved 2027-01-01 release, not evidence of publication. No new public tag, package claim, registry upload or announcement before Jan 1 or without the exact owner-approved artifact and native gates. Existing Go v0.1.0 stays immutable; earlier default-v1 artifacts are not release evidence.
 
 | SDK | Planned public package or source | Installation after release |
 | --- | --- | --- |
@@ -11,9 +11,14 @@ This is a **non-publishing** release candidate for API v1 and v2 with production
 | Java | Maven Central: com.hookstride:hookstride-java | Maven/Gradle dependency at 0.2.0 |
 | Rust | crates.io: hookstride | `cargo add hookstride` |
 | Ruby | RubyGems: hookstride | `gem install hookstride` |
-| C++ | CMake install and tagged GitHub source | CMake package / find_package(hookstride CONFIG REQUIRED) |
+| C++ | CMake install and tagged GitHub source; vcpkg port separately reviewed | CMake package / find_package(hookstride CONFIG REQUIRED); vcpkg after upstream acceptance |
 
-The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go module proxy and HTTP 404 at the official Python, npm, PHP, Maven, Rust and Ruby endpoints for the proposed names above. Names remain proposed until actual registry ownership is verified. A missing public package does not reserve a name or establish publishing rights. The priority stable metadata is intended only for the separately reviewed owner release workflow below. The remaining Rust, Maven and Ruby candidate safeguards are retained until each namespace and release workflow are verified.
+Public registry checks on Dec 26–27, 2026 found only Go v0.1.0 on the module proxy and HTTP 404 at official Python, npm, PHP, Maven, Rust and Ruby endpoints for the proposed names. A missing public package does not reserve a name or establish publishing rights. Each registry release requires independent ownership, artifacts and approval, without depending on another registry publishing first.
+
+- Python, npm/TypeScript and Go: owner release procedure below.
+- [Rust and Java registry preparation](RUST_JAVA_REGISTRY_READINESS.md): locked crate, binary/source/Javadoc JARs and offline owner signing.
+- [PHP, Ruby and C++ registry preparation](SECONDARY_REGISTRY_RELEASE.md): verified package-consumer archives, protected RubyGems publishing and CMake/vcpkg port.
+- Recheck exact registry availability at release time; advertise an ordinary install command only after verifying the actual published package.
 
 ## Required gates
 
@@ -21,20 +26,17 @@ The public registry read-only check on 2026-12-26 returned v0.1.0 only on the Go
 2. Verify actual production v2 commissioning, health and authorized disposable-receiver acceptance using the unconfigured canonical production default, plus the canonical development v2 default. Retain explicit v1 compatibility proof in isolated fixtures even after live v1 retirement; do not invent a live v1 result. Verify 201/200 idempotency, v1 rejection of negotiated holds, v2 canonical UUID and known-state receipt validation, v2 202 held receipt and deadline, non-acceptance on 429, signature authentication, and safe retry behavior. No real customer data or secrets in logs. No production-default-v2 release may proceed before actual production v2 commissioning.
 3. Confirm registry names/namespace ownership and repository authorization. Configure narrowly scoped trusted publishers or interactive release with 2FA; PyPI pending trusted publisher, npm stage/review with provenance if available. Packagist needs an authorized account; Maven Central namespace requires verification and signed archives; crates.io and RubyGems require authorized maintainers. Never commit tokens or grant broad registry access.
 4. On GitHub-hosted runners, validate all eight languages from the exact release SHA, including certificate-verified real HTTPS, no redirect/fallback/duplicate POST, and exact-version independent package consumers. Build wheel/source, npm tarball, Go module, Composer package, Maven JAR/sources/javadoc, Rust crate, gem, and CMake install consumer. Inspect package contents for licenses, proper import names and no credentials/test-only artifacts. Use immutable version tags and artifact checksums.
-5. After explicit owner authorization, prioritize Python and Node (one JS + TS package) and Go, then PHP/Java/Rust/Ruby and C++ when individual registry/consumer gates pass. The owner-only priority workflow below defaults to validation only; keep other package-specific safety flags and RC metadata until their exact reviewed stable release and registry authority are verified. Install the exact published versions from public registries in clean environments, validate the package integrity and public import examples, then update the public docs and announce only verified releases. No automatic promotion of a draft or prerelease.
+5. After explicit owner authorization, prioritize Python and Node (one JS + TS package) and Go, then PHP/Java/Rust/Ruby and C++ when individual registry/consumer gates pass. The owner-only priority and Ruby workflows default to validation only; other first-publication operations follow their reviewed owner runbooks. Stable metadata alone is not registry availability. Install the exact published versions from public registries in clean environments, validate the package integrity and public import examples, then update the public docs and announce only verified releases. No automatic promotion of a draft or prerelease.
 
 All SDKs are server-side. Use project-scoped delivery keys to submit events and receiver-specific signing secrets to authenticate original bytes. An accepted receipt (including a held receipt) is not delivery confirmation. Never expose either credential in a browser bundle or mobile app.
 
 ## Priority stable release procedure (Python, JS/TS, Go)
 
-The priority candidate carries stable package metadata for 0.2.0 only for
-Python and the shared Node.js/TypeScript package. Go uses the same reviewed
-module code and a module-specific tag. **No package name is claimed and no
-package is published by this change.** The other five ecosystems retain their
-candidate metadata and publication safeguards.
+Python and the shared Node.js/TypeScript package have stable 0.2.0 source metadata; Go uses the exact reviewed module and a module-specific tag. **No package name is claimed or published by source preparation.** The priority workflow remains independent of separately prepared Rust/Java/PHP/Ruby/C++ registry gates; each registry requires actual authorization and verification.
 
 The owner-only `.github/workflows/sdk-release.yml` workflow runs on GitHub-hosted
-runners. Dispatch without a release tag or package flags to validate and build
+runners. First stable Python upload and npm staging requests fail closed before
+January 1, 2027 UTC; validation-only and public read-only checks remain available. Dispatch without a release tag or package flags to validate and build
 the wheel, source distribution and npm tarball. It returns a public artifact
 bundle with an exact source identity and SHA-256 manifest; it does not upload
 to a registry or create tags. All release jobs verify the same manifest and

@@ -1,6 +1,6 @@
 # Hookstride SDK for Rust
 
-This server-side SDK is a development preview and is not published to crates.io. Use a Cargo path dependency on `sdk/rust` in a checkout you control.
+The server-side 0.2.0 source package is not yet published to crates.io. Use a Cargo path dependency on `sdk/rust` in a checkout you control.
 
 ## Send an event
 
@@ -27,7 +27,7 @@ println!("Accepted event: {}", accepted.event.id);
 
 Use your project's delivery API key, not a Control API token or receiving signing secret. Reuse the same idempotency key and payload if you retry the same business event. A successful call means Hookstride accepted the event; check Delivery Logs for the receiver's result. A 200 indicates an existing idempotent submission; a 201 indicates creation.
 
-`Hookstride::new` defaults to production API v2 in this candidate. Production use and publication await verified v2 cutover. `Hookstride::with_origin(&api_key, "https://api-dev.hookstride.com")` selects API v2 for development. Other trusted HTTPS origins default to v1. Explicitly select a compatible version with `Hookstride::with_origin_and_version(&api_key, origin, ApiVersion::V2)` (import `hookstride::ApiVersion`). No fallback to another version. The serialized UTF-8 JSON payload is limited to 64 KiB on v1 or 256 KiB on v2.
+`Hookstride::new` defaults to production API v2. Registry publication remains separate from source validation. `Hookstride::with_origin(&api_key, "https://api-dev.hookstride.com")` selects API v2 for development. Other trusted HTTPS origins default to v1. Explicitly select a compatible version with `Hookstride::with_origin_and_version(&api_key, origin, ApiVersion::V2)` (import `hookstride::ApiVersion`). No fallback to another version. The serialized UTF-8 JSON payload is limited to 64 KiB on v1 or 256 KiB on v2.
 
 ## Verify a delivery
 

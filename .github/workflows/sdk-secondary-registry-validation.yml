@@ -1,0 +1,100 @@
+# Validation only; no OIDC, registry writes, tags or public submissions.
+name: SDK secondary registry validation
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sdk-secondary-validation-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  php:
+    name: PHP Composer archive and installed consumer
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate exact slim archive and public source distribution offline
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          php -v
+          composer --version
+          bash scripts/secondary-registry/validate_php.sh
+  ruby:
+    name: Ruby stable gem and installed consumer
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify owner-bound gate unit tests and build immutable stable gem
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          ruby --version
+          gem --version
+          python3 -m unittest discover -s scripts/secondary-registry -p 'test_*.py' -v
+          bash scripts/secondary-registry/build_gem.sh "$RUNNER_TEMP/ruby-dist"
+          cat "$RUNNER_TEMP/ruby-dist/SHA256SUMS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hookstride-ruby-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ruby-dist
+          if-no-files-found: error
+          retention-days: 7
+  cpp:
+    name: C++ vcpkg port and installed consumer
+    if: github.repository == 'quarj0/hookstride-sdks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VCPKG_DISABLE_METRICS: '1'
+      VCPKG_BINARY_SOURCES: clear
+      # Existing immutable public source; generator proves all C++ bytes equal
+      # this candidate. Re-render against final approved release SHA before submission.
+      SDK_CPP_SOURCE: 4833096701639118327f19d6a7d74ac9262431f3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify SDK source archive and render the registry port
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p "$RUNNER_TEMP/ports"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --output "$RUNNER_TEMP/sdk.tar.gz" \
+            "https://github.com/quarj0/hookstride-sdks/archive/$SDK_CPP_SOURCE.tar.gz"
+          python3 scripts/secondary-registry/render_vcpkg_port.py "$SDK_CPP_SOURCE" \
+            "$RUNNER_TEMP/sdk.tar.gz" "$RUNNER_TEMP/ports/hookstride"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: microsoft/vcpkg
+          ref: d7d5eee2611cd25a114e65ac4d148738f206be81
+          path: .vcpkg
+          persist-credentials: false
+      - name: Build real registry overlay and exact-version independent CMake consumer
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y autoconf automake libtool pkg-config ninja-build
+          "$GITHUB_WORKSPACE/.vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          "$GITHUB_WORKSPACE/.vcpkg/vcpkg" install --classic --triplet x64-linux \
+            --overlay-ports="$RUNNER_TEMP/ports" hookstride
+          root="$GITHUB_WORKSPACE/.vcpkg"
+          cmake -S sdk/cpp/tests/installed -B "$RUNNER_TEMP/cpp-consumer" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$root/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_TARGET_TRIPLET=x64-linux
+          cmake --build "$RUNNER_TEMP/cpp-consumer" --parallel 2
+          "$RUNNER_TEMP/cpp-consumer/consumer"
+          test -f "$root/installed/x64-linux/share/hookstride/copyright"

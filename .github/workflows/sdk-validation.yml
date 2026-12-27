@@ -120,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath
-          classpath="target/hookstride-java-0.2.0-rc.1.jar:$(cat target/runtime-classpath)"
+          classpath="target/hookstride-java-0.2.0.jar:$(cat target/runtime-classpath)"
           javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/ConsumerSmoke.java
           java -cp "$classpath:target" ConsumerSmoke
           javac --release 17 -encoding UTF-8 -cp "$classpath" -d target consumer/CompatibilitySmoke.java
@@ -302,16 +302,16 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
-          toolchain: stable
+          toolchain: "1.101.0"
       - name: Test public SDK and verified request contracts
         working-directory: sdk/rust
-        run: cargo test
+        run: cargo test --locked
       - name: Verify actual Rust HTTPS wire contract using isolated trusted CA
         working-directory: sdk/rust
         run: python3 ../../fixtures/java_rust_https.py rust Cargo.toml
       - name: Verify unpublished package
         working-directory: sdk/rust
-        run: cargo package --allow-dirty
+        run: cargo package --locked
 
   priority-release-artifacts:
     name: Validate stable priority SDK artifacts (no publication)

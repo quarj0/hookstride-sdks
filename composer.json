@@ -1,0 +1,44 @@
+{
+  "name": "hookstride/php",
+  "description": "Send events to Hookstride and verify signed webhook deliveries from PHP.",
+  "type": "library",
+  "license": "MIT",
+  "homepage": "https://hookstride.com",
+  "support": {
+    "source": "https://github.com/quarj0/hookstride-sdks",
+    "issues": "https://github.com/quarj0/hookstride-sdks/issues"
+  },
+  "require": {
+    "php": ">=8.2",
+    "ext-curl": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "Hookstride\\": "sdk/php/src/"
+    }
+  },
+  "archive": {
+    "exclude": [
+      "/*",
+      "!/composer.json",
+      "!/LICENSE",
+      "!/sdk",
+      "/sdk/*",
+      "!/sdk/php",
+      "/sdk/php/*",
+      "!/sdk/php/LICENSE",
+      "!/sdk/php/README.md",
+      "!/sdk/php/src",
+      "/sdk/php/src/*",
+      "!/sdk/php/src/Client.php",
+      "!/sdk/php/src/HookstrideException.php",
+      "!/sdk/php/src/Verifier.php",
+      "/.github",
+      "/.github/**",
+      "/.*",
+      "/.*/**",
+      "**/.*",
+      "**/.*/**"
+    ]
+  }
+}

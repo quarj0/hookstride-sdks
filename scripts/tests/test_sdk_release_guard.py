@@ -294,5 +294,25 @@ class WorkflowReleaseGates(unittest.TestCase):
         self.assertGreaterEqual(workflow.count("verify_priority_artifacts.py verify"), 3)
 
 
+class FirstStableDateTests(unittest.TestCase):
+    def test_date_fences_actual_first_registry_writes_not_read_only_builds(self):
+        import datetime as dt
+        before = dt.datetime(2026, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc)
+        after = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)
+        for action, flags in (
+            ("publish-python", {}), ("stage-npm", {}),
+            ("preflight", {"publish_python": True}),
+            ("preflight", {"stage_npm": True}),
+        ):
+            with self.subTest(action=action, flags=flags):
+                with self.assertRaises(RuntimeError):
+                    guard.require_registry_write_date(action, now=before, **flags)
+                guard.require_registry_write_date(action, now=after, **flags)
+        for action in ("preflight", "verify-go", "npm-first-check"):
+            guard.require_registry_write_date(action, now=before)
+        with patch.object(guard, "VERSION", "0.3.0"):
+            guard.require_registry_write_date("publish-python", now=before)
+
+
 if __name__ == "__main__":
     unittest.main()
