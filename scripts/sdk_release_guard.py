@@ -20,6 +20,8 @@ VERSION = "0.2.0"
 RELEASE_TAG = "sdk-v" + VERSION
 # Separately owner-authorized first RubyGems package only. Not a priority release tag.
 RUBY_RELEASE_TAG = "ruby-v0.2.0"
+PRIORITY_RELEASE_TAGS = {"python": "python-v0.2.0", "npm": "npm-v0.2.0", "go": "go-v0.2.0"}
+PRIORITY_RELEASE_MARKERS = {"python": "pypi", "npm": "npm", "go": "go"}
 GO_MODULE = "github.com/" + REPO + "/sdk/go"
 GO_TAG = "sdk/go/v" + VERSION
 GITHUB = "https://api.github.com/repos/" + REPO
@@ -77,7 +79,9 @@ def valid_sha(value):
 
 def live_ref_commit(ref):
     # Fixed refs, live GitHub API; peel annotated tags with a bounded traversal.
-    require(ref in ("heads/main", "tags/" + RELEASE_TAG, "tags/" + GO_TAG, "tags/" + RUBY_RELEASE_TAG), "Unexpected release ref.")
+    refs = ("heads/main", "tags/" + RELEASE_TAG, "tags/" + GO_TAG, "tags/" + RUBY_RELEASE_TAG,
+            *("tags/" + tag for tag in PRIORITY_RELEASE_TAGS.values()))
+    require(ref in refs, "Unexpected release ref.")
     value = get_json(GITHUB + "/git/ref/" + ref, github=True)
     require(value.get("ref") == "refs/" + ref, "Remote release ref mismatch.")
     obj = value.get("object", {})
@@ -271,10 +275,25 @@ def validate_ruby_release_tag(tag, sha):
     # Dedicated fixed release identity cannot authorize Python/npm/Go or other SDK versions.
     require(VERSION == "0.2.0" and tag == RUBY_RELEASE_TAG,
             "Expected exact Ruby-only 0.2.0 release tag.")
-    return _validate_immutable_release(tag, sha, ruby_only=True)
+    return _validate_immutable_release(tag, sha, registry="rubygems")
 
 
-def _validate_immutable_release(tag, sha, *, ruby_only=False):
+def validate_priority_release_tag(tag, sha, requested):
+    if tag == RELEASE_TAG:
+        return validate_release_tag(tag, sha)
+    registry = priority_release_registry(tag)
+    require(registry is not None and (not requested or requested == {registry}),
+            "Registry-specific stable tag must authorize exactly its own registry.")
+    return _validate_immutable_release(tag, sha, registry=PRIORITY_RELEASE_MARKERS[registry])
+
+
+def priority_release_registry(tag):
+    if VERSION != "0.2.0":
+        return None
+    return next((registry for registry, value in PRIORITY_RELEASE_TAGS.items() if tag == value), None)
+
+
+def _validate_immutable_release(tag, sha, *, registry=None):
     require(git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}") == sha,
             "Stable release tag must target exact dispatch main commit.")
     require(live_ref_commit("tags/" + tag) == sha and live_ref_commit("heads/main") == sha,
@@ -284,9 +303,9 @@ def _validate_immutable_release(tag, sha, *, ruby_only=False):
             release.get("prerelease") is False and release.get("immutable") is True and
             release.get("published_at") and release.get("author", {}).get("login") == "quarj0",
             "A published immutable stable GitHub release is required.")
-    if ruby_only:
-        require(re.findall(r"^Hookstride-Release-Registry: (.*)$", release.get("body") or "", re.MULTILINE) == ["rubygems"],
-                "Explicit immutable RubyGems-only release designation required.")
+    if registry is not None:
+        require(re.findall(r"^Hookstride-Release-Registry: (.*)$", release.get("body") or "", re.MULTILINE) == [registry],
+                "Explicit immutable single-registry release designation required.")
     wheel_digest = validate_release_evidence(release, sha)
     validate_live_v2_health()
     return wheel_digest
@@ -384,20 +403,37 @@ def verify_go(sha):
         print("Verified exact public Go module", data["Version"], data["Sum"])
 
 
-def require_registry_write_date(action, *, publish_python=False, stage_npm=False, now=None):
-    """The approved first stable package release cannot write before Jan 1 UTC.
+def requested_registries(action, *, publish_python=False, stage_npm=False, verify_go=False):
+    result = set()
+    if publish_python or action == "publish-python":
+        result.add("python")
+    if stage_npm or action == "stage-npm":
+        result.add("npm")
+    if verify_go or action == "verify-go":
+        result.add("go")
+    return result
 
-    Untagged builds and public read-only namespace/Go checks remain available.
+
+def require_registry_write_date(action, *, publish_python=False, stage_npm=False,
+                                verify_go=False, release_tag="", now=None):
+    """Before Jan 1, only an explicitly designated first single-registry tag is eligible.
+
+    Scope is validated again against the actual immutable owner release and live evidence.
+    Empty validation-only dispatches and untagged public read-only checks remain available.
     Future stable versions are not constrained by this one-time release date.
     """
-    write_requested = (
-        publish_python or stage_npm or action in {"publish-python", "stage-npm"}
-    )
-    if VERSION == "0.2.0" and write_requested:
+    requested = requested_registries(action, publish_python=publish_python,
+                                     stage_npm=stage_npm, verify_go=verify_go)
+    registry = priority_release_registry(release_tag)
+    if registry is not None:
+        require(not requested or requested == {registry},
+                "Registry-specific stable tag must authorize exactly its own registry.")
+        return
+    write_requested = bool(requested & {"python", "npm"})
+    if VERSION == "0.2.0" and (write_requested or release_tag):
         current = dt.datetime.now(dt.timezone.utc) if now is None else now
         require(current.astimezone(dt.timezone.utc).date() >= FIRST_STABLE_RELEASE_DATE,
-                "First stable SDK registry publication is not authorized before January 1, 2027 UTC")
-
+                "Aggregate SDK release remains unavailable before January 1, 2027 UTC; use a verified single-registry release.")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -414,14 +450,17 @@ def main():
         check_registry("npm", first=True)
         print("npm name is not currently registered; ownership is still unverified.")
         return
-    require_registry_write_date(args.action, publish_python=args.publish_python, stage_npm=args.stage_npm)
+    requested = requested_registries(args.action, publish_python=args.publish_python,
+                                    stage_npm=args.stage_npm, verify_go=args.verify_go)
+    require_registry_write_date(args.action, publish_python=args.publish_python, stage_npm=args.stage_npm,
+                                verify_go=args.verify_go, release_tag=args.release_tag)
     sha = owner_context()
     mutation = args.publish_python or args.stage_npm or args.verify_go or args.action != "preflight"
     if mutation:
         require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
                 "Use a new owner dispatch for a release, not a reused run approval.")
     if args.release_tag or mutation:
-        wheel_digest = validate_release_tag(args.release_tag, sha)
+        wheel_digest = validate_priority_release_tag(args.release_tag, sha, requested)
         if args.action in ("publish-python", "stage-npm"):
             require(args.artifact_dir, "Verified local artifact directory required.")
         if args.artifact_dir:
