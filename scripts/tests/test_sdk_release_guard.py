@@ -106,6 +106,39 @@ class ReleaseGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guard.validate_release_tag(guard.RELEASE_TAG, "b"*40)
 
+    @patch.object(guard, "validate_live_v2_health")
+    @patch.object(guard, "validate_release_evidence", return_value="d"*64)
+    @patch.object(guard, "live_ref_commit", return_value="a"*40)
+    @patch.object(guard, "git", return_value="a"*40)
+    @patch.object(guard, "get_json")
+    def test_ruby_only_release_preserves_independent_priority_gate_and_live_evidence(self, get_json, git, live, evidence, health):
+        sha = "a"*40
+        good = {"tag_name": guard.RUBY_RELEASE_TAG, "draft": False, "prerelease": False,
+                "immutable": True, "published_at": "2026-12-27T19:00:00Z",
+                "author": {"login": "quarj0"}, "body": "Hookstride-Release-Registry: rubygems"}
+        get_json.return_value = good
+        self.assertEqual(guard.validate_ruby_release_tag(guard.RUBY_RELEASE_TAG, sha), "d"*64)
+        evidence.assert_called_once_with(good, sha)
+        health.assert_called_once_with()
+        self.assertEqual([item.args[0] for item in live.call_args_list], ["tags/ruby-v0.2.0", "heads/main"])
+        with self.assertRaises(RuntimeError):
+            guard.validate_release_tag(guard.RUBY_RELEASE_TAG, sha)
+        for tag in (guard.RELEASE_TAG, guard.GO_TAG, "ruby-v0.2.1", "v0.2.0"):
+            with self.assertRaises(RuntimeError):
+                guard.validate_ruby_release_tag(tag, sha)
+        for bad in ({"body": ""}, {"body": "Hookstride-Release-Registry: pypi"},
+                    {"body": "Hookstride-Release-Registry: rubygems\nHookstride-Release-Registry: npm"},
+                    {"immutable": False}, {"prerelease": True}, {"draft": True}, {"author":{"login":"other"}}):
+            get_json.return_value = good | bad
+            with self.assertRaises(RuntimeError):
+                guard.validate_ruby_release_tag(guard.RUBY_RELEASE_TAG, sha)
+        get_json.return_value = good
+        with patch.object(guard, "VERSION", "0.3.0"), self.assertRaises(RuntimeError):
+            guard.validate_ruby_release_tag(guard.RUBY_RELEASE_TAG, sha)
+        live.return_value = "b"*40
+        with self.assertRaises(RuntimeError):
+            guard.validate_ruby_release_tag(guard.RUBY_RELEASE_TAG, sha)
+
     @patch.object(guard.urllib.request, "build_opener")
     def test_live_v2_health_rejects_contradictory_marker_and_wrong_version(self, opener):
         response = opener.return_value.open.return_value.__enter__.return_value

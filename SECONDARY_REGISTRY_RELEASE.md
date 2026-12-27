@@ -11,7 +11,9 @@ Before any publication, finish exact main review and the existing SDK
 release procedure in RELEASE_READINESS.md: all languages and secondary registry
 validation, approved production/development **default** v2 disposable receiver
 witness, immutable stable GitHub release and explicit owner approval. Do not
-create or move version tags early. Do not announce packages until independently
+create or move other registry version tags early. The separately authorized
+RubyGems-only first 0.2.0 release may complete before January 1 UTC through
+the dedicated immutable `ruby-v0.2.0` release; it is not the aggregate SDK release. Do not announce packages until independently
 installed from the actual public registry.
 
 ## PHP — Packagist
@@ -57,7 +59,7 @@ authorized account configuration.
 - The owner-only workflow `.github/workflows/sdk-ruby-release.yml` has no push,
   tag or pull-request trigger, no long-lived registry token and defaults to
   no upload. A true publish request requires fresh owner dispatch, exact main +
-  immutable stable release with existing production/dev witness bound to its native owner-tested wheel artifact (no public PyPI dependency), no publication before January 1, 2027 UTC, exact successful
+  immutable stable release with existing production/dev witness bound to its native owner-tested wheel artifact (no public PyPI dependency), a dedicated immutable `ruby-v0.2.0` release expressly designated RubyGems-only, exact successful
   secondary validation, separately approved gem SHA bound to the uniquely identified native validation artifact and its exact SHA256SUMS, configured environment and
   native approval, a still-unclaimed first gem, and a configured pending
   publisher ID. No automatic retry of a push.
@@ -73,7 +75,13 @@ authorized account configuration.
 3. Create the GitHub environment `sdk-rubygems` with required reviewer approval
    and main-only deployment branch policy. Set environment variable
    `RUBYGEMS_OWNER_ID` to that account ID. Do not store API keys.
-4. After exact approved immutable release, copy the SHA256 from the successful
+4. After exact main review and live default-v2 acceptance, create the approved
+   immutable stable GitHub release with the dedicated tag `ruby-v0.2.0` at
+   the exact owner-tested main commit. Include all existing v2/evidence lines
+   and the exact line `Hookstride-Release-Registry: rubygems` in its body;
+   attach only the sanitized immutable acceptance receipt. Title and notes
+   must identify RubyGems only. Never create the aggregate `sdk-v0.2.0`,
+   Go module or Composer tag through this procedure. Copy the SHA256 from the successful
    exact-main secondary validation artifact. Explicitly dispatch the owner
    release workflow on main with the release tag, validation run ID, exact gem
    SHA256 and publish=true, then authorize the native protected environment.

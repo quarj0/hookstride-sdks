@@ -53,7 +53,7 @@ class RubyReleaseGateTests(unittest.TestCase):
 
     def test_common_owner_witness_requires_exact_validation_only_artifact(self):
         sha, digest, receipt_hash = "a"*40, "d"*64, "b"*64
-        release = {"tag_name": "sdk-v0.2.0", "immutable": True, "draft": False,
+        release = {"tag_name": ruby.guard.RUBY_RELEASE_TAG, "immutable": True, "draft": False,
                    "author": {"login": "quarj0"}, "body": f"Hookstride-Release-Evidence: {sha} 12 {receipt_hash}",
                    "assets": [{"name": "live-acceptance-evidence.json", "state": "uploaded",
                                "digest": "sha256:" + receipt_hash, "size": 200}]}
@@ -69,10 +69,10 @@ class RubyReleaseGateTests(unittest.TestCase):
         with patch.object(ruby.guard, "download_evidence_asset", return_value={"owner_validation_run": 13}), \
              patch.object(ruby.guard, "validate_receipt_content", return_value=digest):
             with patch.object(ruby.guard, "get_json", side_effect=[release, run, jobs, {"artifacts": [artifact], "total_count": 1}]):
-                self.assertEqual(ruby.check_owner_witness(sha, "sdk-v0.2.0", digest), ("13", 100))
+                self.assertEqual(ruby.check_owner_witness(sha, ruby.guard.RUBY_RELEASE_TAG, digest), ("13", 100))
             with patch.object(ruby.guard, "get_json", side_effect=[release, dict(run, head_sha="c"*40)]):
                 with self.assertRaises(RuntimeError):
-                    ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
+                    ruby.check_owner_witness(sha, ruby.guard.RUBY_RELEASE_TAG, digest)
             for bad_jobs in (
                 {"total_count": 4, "jobs": [jobs["jobs"][0], dict(jobs["jobs"][1], conclusion="success"),
                                             *jobs["jobs"][2:]]},
@@ -81,7 +81,37 @@ class RubyReleaseGateTests(unittest.TestCase):
             ):
                 with patch.object(ruby.guard, "get_json", side_effect=[release, run, bad_jobs]):
                     with self.assertRaises(RuntimeError):
-                        ruby.check_owner_witness(sha, "sdk-v0.2.0", digest)
+                        ruby.check_owner_witness(sha, ruby.guard.RUBY_RELEASE_TAG, digest)
+
+    def test_ruby_dispatch_still_requires_owner_witness_secondary_artifact_and_native_environment(self):
+        sha, wheel_digest, gem_digest = "a"*40, "b"*64, "c"*64
+        argv = ["ruby_release_guard.py", "preflight", "--release-tag", ruby.guard.RUBY_RELEASE_TAG,
+                "--validation-run", "123", "--digest", gem_digest]
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(ruby.sys, "argv", argv), \
+             patch.dict(ruby.os.environ, {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": tmp + "/output"}, clear=True), \
+             patch.object(ruby.guard, "owner_context", return_value=sha), \
+             patch.object(ruby.guard, "validate_ruby_release_tag", return_value=wheel_digest) as validate, \
+             patch.object(ruby, "check_owner_witness", return_value=("13", 100)) as witness, \
+             patch.object(ruby, "check_validation", return_value=99) as validation, \
+             patch.object(ruby, "check_environment") as environment, \
+             patch.object(ruby, "check_new_registry_name") as registry:
+            ruby.main()
+            validate.assert_called_once_with(ruby.guard.RUBY_RELEASE_TAG, sha)
+            witness.assert_called_once_with(sha, ruby.guard.RUBY_RELEASE_TAG, wheel_digest)
+            validation.assert_called_once_with("123", sha)
+            environment.assert_called_once_with(False)
+            registry.assert_called_once_with()
+            self.assertEqual(pathlib.Path(tmp, "output").read_text(),
+                             f"artifact_id=99\nowner_run_id=13\nowner_artifact_id=100\nwheel_digest={wheel_digest}\n")
+            # Every substantive identity/ownership gate remains mandatory.
+            for gate in (validate, witness, validation, environment, registry):
+                gate.side_effect = RuntimeError("denied")
+                with self.assertRaises(RuntimeError):
+                    ruby.main()
+                gate.side_effect = None
+            with patch.dict(ruby.os.environ, {"GITHUB_RUN_ATTEMPT":"2"}), self.assertRaises(RuntimeError):
+                ruby.main()
 
     def test_reviewed_artifact_bytes_and_manifest_bound_to_owner_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

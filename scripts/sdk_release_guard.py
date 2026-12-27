@@ -18,6 +18,8 @@ REPO = "quarj0/hookstride-sdks"
 REPO_URL = "https://github.com/" + REPO
 VERSION = "0.2.0"
 RELEASE_TAG = "sdk-v" + VERSION
+# Separately owner-authorized first RubyGems package only. Not a priority release tag.
+RUBY_RELEASE_TAG = "ruby-v0.2.0"
 GO_MODULE = "github.com/" + REPO + "/sdk/go"
 GO_TAG = "sdk/go/v" + VERSION
 GITHUB = "https://api.github.com/repos/" + REPO
@@ -75,7 +77,7 @@ def valid_sha(value):
 
 def live_ref_commit(ref):
     # Fixed refs, live GitHub API; peel annotated tags with a bounded traversal.
-    require(ref in ("heads/main", "tags/" + RELEASE_TAG, "tags/" + GO_TAG), "Unexpected release ref.")
+    require(ref in ("heads/main", "tags/" + RELEASE_TAG, "tags/" + GO_TAG, "tags/" + RUBY_RELEASE_TAG), "Unexpected release ref.")
     value = get_json(GITHUB + "/git/ref/" + ref, github=True)
     require(value.get("ref") == "refs/" + ref, "Remote release ref mismatch.")
     obj = value.get("object", {})
@@ -262,6 +264,17 @@ def validate_live_v2_health():
 
 def validate_release_tag(tag, sha):
     require(tag == RELEASE_TAG, "Expected exact stable SDK release tag.")
+    return _validate_immutable_release(tag, sha)
+
+
+def validate_ruby_release_tag(tag, sha):
+    # Dedicated fixed release identity cannot authorize Python/npm/Go or other SDK versions.
+    require(VERSION == "0.2.0" and tag == RUBY_RELEASE_TAG,
+            "Expected exact Ruby-only 0.2.0 release tag.")
+    return _validate_immutable_release(tag, sha, ruby_only=True)
+
+
+def _validate_immutable_release(tag, sha, *, ruby_only=False):
     require(git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}") == sha,
             "Stable release tag must target exact dispatch main commit.")
     require(live_ref_commit("tags/" + tag) == sha and live_ref_commit("heads/main") == sha,
@@ -271,6 +284,9 @@ def validate_release_tag(tag, sha):
             release.get("prerelease") is False and release.get("immutable") is True and
             release.get("published_at") and release.get("author", {}).get("login") == "quarj0",
             "A published immutable stable GitHub release is required.")
+    if ruby_only:
+        require(re.findall(r"^Hookstride-Release-Registry: (.*)$", release.get("body") or "", re.MULTILINE) == ["rubygems"],
+                "Explicit immutable RubyGems-only release designation required.")
     wheel_digest = validate_release_evidence(release, sha)
     validate_live_v2_health()
     return wheel_digest
