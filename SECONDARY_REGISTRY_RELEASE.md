@@ -58,7 +58,7 @@ authorized account configuration.
   tag or pull-request trigger, no long-lived registry token and defaults to
   no upload. A true publish request requires fresh owner dispatch, exact main +
   immutable stable release with existing production/dev witness, exact successful
-  secondary validation, separately approved gem SHA, configured environment and
+  secondary validation, separately approved gem SHA bound to the uniquely identified native validation artifact and its exact SHA256SUMS, configured environment and
   native approval, a still-unclaimed first gem, and a configured pending
   publisher ID. No automatic retry of a push.
 

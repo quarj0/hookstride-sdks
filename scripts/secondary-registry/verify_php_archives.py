@@ -38,24 +38,48 @@ def validate_metadata(commit):
     return metadata
 
 
+def valid_part(part):
+    reserved = {"CON", "PRN", "AUX", "NUL", *("COM"+str(n) for n in range(1, 10)),
+                *("LPT"+str(n) for n in range(1, 10))}
+    return (part not in {"", ".", ".."} and part.rstrip(" .") == part and
+            part.split(".")[0].upper() not in reserved and
+            all(32 <= ord(c) <= 126 and c not in '<>:"|?*\\' for c in part))
+
+
 def read_zip(path, prefix=""):
     with zipfile.ZipFile(path) as archive:
-        result = {}
+        result, directories, seen = {}, set(), set()
         members = archive.infolist()
         check(len(members) <= 2000 and sum(i.file_size for i in members) <= 32*1024*1024,
               "Archive exceeds bounds")
         for item in members:
-            name = item.filename
-            check(not name.startswith("/") and "\\" not in name and
-                  all(part not in {"", ".", ".."} for part in name.rstrip("/").split("/")),
+            raw = item.filename
+            name = raw[:-1] if item.is_dir() else raw
+            check(not name.startswith("/") and all(valid_part(part) for part in name.split("/")),
                   "Unsafe archive path")
-            check(not stat.S_ISLNK(item.external_attr >> 16), "Linked member")
-            if item.is_dir():
+            check(name.casefold() not in seen, "Duplicate or aliased archive member")
+            seen.add(name.casefold())
+            mode = item.external_attr >> 16
+            expected_type = stat.S_IFDIR if item.is_dir() else stat.S_IFREG
+            check(stat.S_IFMT(mode) in {0, expected_type} and not mode & 0o7000,
+                  "Archive has linked, special or privileged member")
+            # Validate the source root as a directory, including its uniqueness
+            # and type, before omitting it from the relative content inventory.
+            if prefix and name == prefix.rstrip("/"):
+                check(item.is_dir() and not item.file_size, "Invalid archive root")
                 continue
-            check(name.startswith(prefix), "Unexpected root")
+            check(name.startswith(prefix), "Unexpected archive root")
             name = name.removeprefix(prefix)
-            check(name not in result and name.casefold() not in {n.casefold() for n in result}, "Duplicate file")
-            result[name] = archive.read(item)
+            if item.is_dir():
+                check(not item.file_size, "Unexpected directory data")
+                directories.add(name)
+            else:
+                result[name] = archive.read(item)
+        parents = {p.as_posix() for name in result for p in pathlib.PurePosixPath(name).parents
+                   if p.as_posix() != "."}
+        check(directories <= parents and len({n.casefold() for n in parents}) == len(parents) and
+              not {n.casefold() for n in result} &
+              {n.casefold() for n in parents}, "Unexpected or conflicting directory topology")
         return result
 
 

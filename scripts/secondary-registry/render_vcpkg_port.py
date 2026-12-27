@@ -65,18 +65,25 @@ def validate_archive(commit, archive):
         raw = zipped.read(32*1024*1024 + 1)
     require(len(raw) <= 32*1024*1024, "Oversized decompressed archive")
     files = {}
+    modes = {}
     seen = set()
     directories = set()
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as source:
         for item in source:
             parts = item.name.split("/")
+            reserved = {"CON", "PRN", "AUX", "NUL", *("COM"+str(n) for n in range(1, 10)),
+                        *("LPT"+str(n) for n in range(1, 10))}
             require(parts[0] == "hookstride-sdks-" + commit and
-                    all(part not in {"", ".", ".."} and part.rstrip(" .") == part for part in parts)
-                    and "\\" not in item.name and item.name.casefold() not in seen,
+                    all(part not in {"", ".", ".."} and part.rstrip(" .") == part and
+                        part.split(".")[0].upper() not in reserved and
+                        all(32 <= ord(c) <= 126 and c not in '<>:"|?*\\' for c in part)
+                        for part in parts)
+                    and item.name.casefold() not in seen,
                     "Unsafe archive member")
             seen.add(item.name.casefold())
             require(len(seen) <= 3000 and item.sparse is None and
                     item.type in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) and
+                    not item.mode & 0o7000 and
                     0 <= item.size <= 16*1024*1024 and (not item.isdir() or item.size == 0),
                     "Unexpected archive member type/size")
             if item.isdir():
@@ -88,11 +95,22 @@ def validate_archive(commit, archive):
                 body = stream.read(item.size + 1)
                 require(len(body) == item.size, "Truncated member")
                 files[name] = body
+                modes[name] = bool(item.mode & 0o111)
     parents = {"", *(p.as_posix() for name in files for p in pathlib.PurePosixPath(name).parents if p.as_posix() != ".")}
-    require(not set(files) & parents and directories <= parents, "Conflicting or unexpected archive directory")
+    require(len({n.casefold() for n in parents}) == len(parents) and
+            not {n.casefold() for n in files} & {n.casefold() for n in parents} and directories <= parents, "Conflicting or unexpected archive directory")
     # Compare the entire public Git archive, not just the C++ subset; no untracked/source substitutions.
-    expected = set(git("ls-tree", "-r", "--name-only", commit).decode().splitlines())
-    require(set(files) == expected and all(files[name] == git("show", f"{commit}:{name}") for name in expected),
+    tracked = {}
+    for entry in git("ls-tree", "-r", "-z", commit).decode().split("\0"):
+        if not entry:
+            continue
+        identity, name = entry.split("\t", 1)
+        mode, kind, _ = identity.split()
+        require(kind == "blob" and mode in {"100644", "100755"}, "Nonregular tracked source")
+        tracked[name] = mode == "100755"
+    expected = set(tracked)
+    require(set(files) == expected and modes == tracked and
+            all(files[name] == git("show", f"{commit}:{name}") for name in expected),
             "archive bytes differ from exact reviewed Git commit")
     require("sdk/cpp/CMakeLists.txt" in files and b"project(hookstride VERSION 0.2.0" in files["sdk/cpp/CMakeLists.txt"],
             "CMake package version mismatch")

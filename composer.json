@@ -32,7 +32,13 @@
       "/sdk/php/src/*",
       "!/sdk/php/src/Client.php",
       "!/sdk/php/src/HookstrideException.php",
-      "!/sdk/php/src/Verifier.php"
+      "!/sdk/php/src/Verifier.php",
+      "/.github",
+      "/.github/**",
+      "/.*",
+      "/.*/**",
+      "**/.*",
+      "**/.*/**"
     ]
   }
 }

@@ -37,6 +37,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact release, native validation and configured owner gate
+        id: reviewed
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,6 +48,22 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 scripts/secondary-registry/ruby_release_guard.py preflight \
             --release-tag="$RELEASE_TAG" --validation-run="$VALIDATION_RUN" --digest="$GEM_SHA256"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.publish
+        with:
+          artifact-ids: ${{ steps.reviewed.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+          repository: quarj0/hookstride-sdks
+          run-id: ${{ inputs.secondary_validation_run }}
+          path: ${{ runner.temp }}/reviewed-ruby
+      - name: Bind reviewed validation manifest and bytes before rebuilding
+        if: inputs.publish
+        env:
+          GEM_SHA256: ${{ inputs.gem_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import pathlib,sys;sys.path.insert(0,"scripts/secondary-registry");from ruby_release_guard import verify_reviewed_artifact;verify_reviewed_artifact(pathlib.Path(sys.argv[1]),sys.argv[2])' "$RUNNER_TEMP/reviewed-ruby" "$GEM_SHA256"
+          ruby scripts/secondary-registry/verify_gem.rb "$RUNNER_TEMP/reviewed-ruby/hookstride-0.2.0.gem" sdk/ruby
       - name: Rebuild exact gem and compare owner-approved digest
         env:
           GEM_SHA256: ${{ inputs.gem_sha256 }}
@@ -84,6 +101,24 @@ jobs:
         with:
           name: hookstride-ruby-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-dist
+      - name: Recheck exact reviewed validation artifact identity
+        id: reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VALIDATION_RUN: ${{ inputs.secondary_validation_run }}
+          GEM_SHA256: ${{ inputs.gem_sha256 }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 scripts/secondary-registry/ruby_release_guard.py preflight \
+            --release-tag="$RELEASE_TAG" --validation-run="$VALIDATION_RUN" --digest="$GEM_SHA256"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.reviewed.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+          repository: quarj0/hookstride-sdks
+          run-id: ${{ inputs.secondary_validation_run }}
+          path: ${{ runner.temp }}/reviewed-ruby
       - name: Recheck protected owner approval, live tag and exact gem before OIDC
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,7 +131,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 scripts/secondary-registry/ruby_release_guard.py publish \
             --release-tag="$RELEASE_TAG" --validation-run="$VALIDATION_RUN" --digest="$GEM_SHA256" \
-            --artifact=release-dist/hookstride-0.2.0.gem
+            --artifact=release-dist/hookstride-0.2.0.gem \
+            --reviewed-artifact-dir="$RUNNER_TEMP/reviewed-ruby"
           ruby scripts/secondary-registry/verify_gem.rb release-dist/hookstride-0.2.0.gem sdk/ruby
       - uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0 supports pending publisher owner
         with:
