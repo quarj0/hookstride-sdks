@@ -1,6 +1,6 @@
 # SDK distribution candidate
 
-All eight SDK sources default to API v2 for canonical production and development, with explicit API v1 compatibility retained for supported origins. JavaScript includes TypeScript declarations; the CLI is separate. Production v2 commissioning does not populate package registries. Stable source metadata and registry-form artifacts are preparation for the owner-approved 2027-01-01 release, not evidence of publication. No new public tag, package claim, registry upload or announcement before Jan 1 or without the exact owner-approved artifact and native gates, except the separately owner-authorized first RubyGems 0.2.0 release via the dedicated immutable `ruby-v0.2.0` tag and Ruby-only workflow. All other registry and aggregate release dates stay unchanged. Existing Go v0.1.0 stays immutable; earlier default-v1 artifacts are not release evidence.
+All eight SDK sources default to API v2 for canonical production and development, with explicit API v1 compatibility retained for supported origins. JavaScript includes TypeScript declarations; the CLI is separate. Production v2 commissioning does not populate package registries. Stable source metadata and registry-form artifacts are preparation for the owner-approved 2027-01-01 release, not evidence of publication. The owner also authorized individually ready registries to be released earlier, after their exact artifact, live witness, namespace and native approval gates. Before January 1, the priority workflow recognizes only dedicated immutable `python-v0.2.0`, `npm-v0.2.0`, or `go-v0.2.0` single-registry release tags, and the Ruby-only workflow recognizes `ruby-v0.2.0`. Aggregate `sdk-v0.2.0` remains reserved for January 1 UTC or later; no package is claimed or announced before verified public availability. Other registry first releases require their separate approved gates. Existing Go v0.1.0 stays immutable; earlier default-v1 artifacts are not release evidence.
 
 | SDK | Planned public package or source | Installation after release |
 | --- | --- | --- |
@@ -35,8 +35,7 @@ All SDKs are server-side. Use project-scoped delivery keys to submit events and 
 Python and the shared Node.js/TypeScript package have stable 0.2.0 source metadata; Go uses the exact reviewed module and a module-specific tag. **No package name is claimed or published by source preparation.** The priority workflow remains independent of separately prepared Rust/Java/PHP/Ruby/C++ registry gates; each registry requires actual authorization and verification.
 
 The owner-only `.github/workflows/sdk-release.yml` workflow runs on GitHub-hosted
-runners. First stable Python upload and npm staging requests fail closed before
-January 1, 2027 UTC; validation-only and public read-only checks remain available. Dispatch without a release tag or package flags to validate and build
+runners. Before January 1, 2027 UTC, the aggregate release is fenced; only one individually approved registry-specific tag can authorize its own operation. Empty validation-only and public read-only checks remain available. Dispatch without a release tag or package flags to validate and build
 the wheel, source distribution and npm tarball. It returns a public artifact
 bundle with an exact source identity and SHA-256 manifest; it does not upload
 to a registry or create tags. All release jobs verify the same manifest and
@@ -62,7 +61,7 @@ cannot establish the new production default. A fresh owner validation build
 and receipt at the newly reviewed SHA are mandatory.
 
 For the release-specific run, the owner creates a **published immutable stable GitHub
-release** (enable native immutable releases first), with tag `sdk-v0.2.0` targeting the exact reviewed SDK main SHA
+release** (enable native immutable releases first) targeting the exact reviewed SDK main SHA. Use `python-v0.2.0`, `npm-v0.2.0`, or `go-v0.2.0` for a separate registry release (with unique registry marker below); `sdk-v0.2.0` is aggregate-only from January 1 UTC
 (not a prerelease, draft, moving branch or another repository). The workflow
 will require the tag's peeled commit to equal exact main dispatch commit and
 check the release author and verify current remote main/tag immediately before
@@ -81,6 +80,15 @@ Hookstride-SDK-Default-API-Version: v2
 Hookstride-Release-Evidence: <exact-40-hex-main-SHA> <successful-main-SDK-validation-run-ID> <SHA256-of-reviewed-live-receipt>
 ```
 
+For each dedicated priority tag include exactly one additional immutable body line:
+`Hookstride-Release-Registry: pypi` for `python-v0.2.0`,
+`Hookstride-Release-Registry: npm` for `npm-v0.2.0`, or
+`Hookstride-Release-Registry: go` for `go-v0.2.0`.
+Use a registry-specific title and notes, not a general SDK release announcement.
+The tagged build may validate without write flags, but any requested write or
+Go verification must match that single registry. Do not create Go module or
+Composer tags through Python/npm publication.
+
 The workflow verifies the run and all named jobs via the GitHub API and binds
 that exact evidence digest to the immutable release asset metadata and downloads
 the bounded asset bytes to verify the hash and strict receipt identity and both
@@ -92,7 +100,7 @@ release workflow separately rechecks fresh unauthenticated fixed production
 and development v2 health (HTTP 200 on fixed certificate-verified canonical
 HTTPS origins, exact v2 readiness body with or without legacy runtime/header
 implementation identifiers; contradictory identifiers fail closed). Health
-alone is never acceptance evidence. Do not invent a receipt or use a PR test-merge run. Creating this aggregate tag is not a Python or npm
+alone is never acceptance evidence. Do not invent a receipt or use a PR test-merge run. Creating an immutable evidence release tag is not a Python or npm
 upload and does not publish the Go submodule tag.
 
 ### 2. Python (PyPI)
@@ -115,7 +123,7 @@ explicit approval, the owner can dispatch:
 
 ```sh
 gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main \
-  -f release_tag=sdk-v0.2.0 -f publish_python=true
+  -f release_tag=python-v0.2.0 -f publish_python=true
 ```
 
 This job is a real upload; inspect the exact build artifact/digests before
@@ -135,7 +143,7 @@ requires a separately approved owner-controlled action. As described in
 staging a new package can create a visible placeholder. Do not do this without
 the owner's express approval.
 
-Dispatch a tagged **validation-only** workflow, then verify the downloaded
+Dispatch a tagged **validation-only** workflow with `release_tag=npm-v0.2.0`, then verify the downloaded
 public artifact bundle for the exact reviewed main SHA and displayed manifest
 digest. Run `python scripts/sdk_release_guard.py npm-first-check` against the
 public registry again. After the owner explicitly approves first-stage
@@ -167,13 +175,13 @@ registry release and install/import before advertising `npm install hookstride`.
 
 Do not create the Go version tag before separate owner authorization.
 Go publication occurs when the module-specific tag is pushed to the public
-repository, independent of the aggregate GitHub release. At the exact reviewed
+repository, independent of the evidence GitHub release. After a successful exact owner review and immutable `go-v0.2.0` evidence release with its unique marker, at the exact reviewed
 SDK main SHA, the owner creates and pushes `sdk/go/v0.2.0`, leaving existing
 `sdk/go/v0.1.0` immutable. The owner can dispatch the read-only verification:
 
 ```sh
 gh workflow run sdk-release.yml --repo quarj0/hookstride-sdks --ref main \
-  -f release_tag=sdk-v0.2.0 -f verify_go=true
+  -f release_tag=go-v0.2.0 -f verify_go=true
 ```
 
 The check requires the exact Go tag on the stable reviewed SHA and compares
