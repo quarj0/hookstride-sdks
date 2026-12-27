@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import email
+import gzip
+import io
 import hashlib
 import json
 import pathlib
@@ -64,20 +66,59 @@ def inspect_wheel(path, commit):
         exact_source(commit, wheel.read(prefix + "licenses/LICENSE"), "sdk/python/LICENSE")
 
 
-def tar_files(archive):
-    names = set()
-    for member in archive.getmembers():
+MAX_TAR_BYTES = 20 * 1024 * 1024
+MAX_TAR_MEMBERS = 512
+
+
+def bounded_tar(path):
+    # Include extension headers in the decompression bound. The verifier
+    # processes immutable local build artifacts, never extracts archives.
+    with gzip.open(path, "rb") as stream:
+        raw = stream.read(MAX_TAR_BYTES + 1)
+    require(len(raw) <= MAX_TAR_BYTES, "Tar artifact exceeds decompressed bound")
+    return tarfile.open(fileobj=io.BytesIO(raw), mode="r:")
+
+
+def tar_files(archive, *, require_dirs=False):
+    seen = set()
+    folded = set()
+    files = set()
+    directories = set()
+    for member in archive:
         name = member_path(member.name)
-        require(member.isdir() or member.isfile(), "Archive has links or special files")
+        require(
+            len(seen) < MAX_TAR_MEMBERS and name not in seen and name.casefold() not in folded,
+            "Duplicate or excessive archive members",
+        )
+        require(
+            all(part not in {"", ".", ".."} and part.rstrip(" .") == part
+                for part in name.split("/"))
+            and all(32 <= ord(character) <= 126 for character in name),
+            "Unsafe archive member normalization",
+        )
+        require(member.type in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE},
+                "Archive has links or special files")
+        seen.add(name)
+        folded.add(name.casefold())
         if member.isfile():
-            require(name not in names, "Duplicate archive member")
-            names.add(name)
-    return names
+            files.add(name)
+        else:
+            require(member.size == 0, "Unexpected directory archive data")
+            directories.add(name)
+    parents = {
+        parent.as_posix() for name in files for parent in pathlib.PurePosixPath(name).parents
+        if parent.as_posix() != "."
+    }
+    require(not files & parents and directories <= parents,
+            "Archive has a conflicting or unexpected directory")
+    if require_dirs:
+        require(directories == parents, "Source archive is missing required directories")
+    return files
 
 
 def inspect_sdist(path, commit):
-    with tarfile.open(path, "r:gz") as archive:
-        names = tar_files(archive)
+    with bounded_tar(path) as archive:
+        names = tar_files(archive, require_dirs=True)
         prefix = f"hookstride-{VERSION}/"
         allowed = {
             "LICENSE", "README.md", "MANIFEST.in", "pyproject.toml", "PKG-INFO", "setup.cfg",
@@ -95,7 +136,7 @@ def inspect_sdist(path, commit):
 
 
 def inspect_npm(path, commit):
-    with tarfile.open(path, "r:gz") as archive:
+    with bounded_tar(path) as archive:
         names = tar_files(archive)
         require(names == {"package/LICENSE", "package/README.md", "package/package.json",
                           "package/index.js", "package/index.d.ts"}, "Unexpected npm archive contents")

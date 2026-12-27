@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 MAX_MEMBERS = 512
 MAX_BYTES = 16 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 EXPECTED_ROOT = "hookstride-0.2.0"
 
 
@@ -17,16 +18,26 @@ def normalize(path: Path, epoch: int) -> None:
     if not 0 <= epoch <= 0xFFFFFFFF:
         raise ValueError("Invalid reproducible source timestamp.")
     members = {}
+    folded = set()
     total = 0
-    with tarfile.open(path, mode="r|gz") as source:
+    # Bound the entire decompressed tar stream, including any PAX/GNU
+    # metadata that tarfile processes before yielding a regular member.
+    with gzip.open(path, mode="rb") as compressed:
+        raw = compressed.read(MAX_ARCHIVE_BYTES + 1)
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise ValueError("Local sdist exceeds archive bounds.")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as source:
         for member in source:
             name = member.name
             parts = PurePosixPath(name).parts
             if (
                 not parts or parts[0] != EXPECTED_ROOT
                 or PurePosixPath(name).is_absolute()
-                or any(part in {"", ".", ".."} for part in name.split("/"))
-                or "\\" in name or name in members
+                or any(
+                    part in {"", ".", ".."} or part.rstrip(" .") != part
+                    for part in name.split("/")
+                )
+                or "\\" in name or name in members or name.casefold() in folded
                 or len(members) >= MAX_MEMBERS
                 or member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}
                 or any(ord(character) < 32 or ord(character) > 126 for character in name)
@@ -48,6 +59,17 @@ def normalize(path: Path, epoch: int) -> None:
                 content = None
                 mode = 0o755
             members[name] = (content, mode)
+            folded.add(name.casefold())
+    files = {name for name, (content, _) in members.items() if content is not None}
+    directories = set(members) - files
+    required_dirs = {
+        parent.as_posix() for name in files for parent in PurePosixPath(name).parents
+        if parent.as_posix() != "."
+    }
+    # Setuptools explicitly emits exactly the directories needed by its
+    # files. Extra empty or file-descendant dirs cannot be valid packages.
+    if directories != required_dirs or files & required_dirs:
+        raise ValueError("Unexpected source archive directory topology.")
     if EXPECTED_ROOT not in members or members[EXPECTED_ROOT][0] is not None:
         raise ValueError("Missing expected sdist root directory.")
 

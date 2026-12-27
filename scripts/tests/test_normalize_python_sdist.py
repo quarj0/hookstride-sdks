@@ -12,6 +12,11 @@ SPEC = importlib.util.spec_from_file_location(
 NORMALIZE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NORMALIZE)
 ROOT = NORMALIZE.EXPECTED_ROOT
+VERIFY_SPEC = importlib.util.spec_from_file_location(
+    "verify_priority_artifacts", Path(__file__).parents[1] / "verify_priority_artifacts.py"
+)
+VERIFY = importlib.util.module_from_spec(VERIFY_SPEC)
+VERIFY_SPEC.loader.exec_module(VERIFY)
 
 
 def archive(path, timestamp, changed_order=False, invalid=None):
@@ -62,6 +67,10 @@ class DeterministicSDist(unittest.TestCase):
             (ROOT + "/link", tarfile.SYMTYPE),
             ("../outside", tarfile.REGTYPE),
             (ROOT + "/README.md", tarfile.REGTYPE),
+            (ROOT + "/README.md/empty", tarfile.DIRTYPE),
+            (ROOT + "/unexpected-empty", tarfile.DIRTYPE),
+            (ROOT + "/readme.md", tarfile.REGTYPE),
+            (ROOT + "/other.", tarfile.REGTYPE),
         ):
             with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
                 p = Path(directory) / "bad.tar.gz"
@@ -70,3 +79,17 @@ class DeterministicSDist(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     NORMALIZE.normalize(p, 789)
                 self.assertEqual(p.read_bytes(), before)
+                with self.assertRaises(ValueError), VERIFY.bounded_tar(p) as source:
+                    VERIFY.tar_files(source, require_dirs=True)
+
+    def test_whole_decompressed_stream_bound_includes_extended_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "excessive.tar.gz"
+            with gzip.open(p, "wb") as stream:
+                stream.write(b"0" * (NORMALIZE.MAX_ARCHIVE_BYTES + 1))
+            before = p.read_bytes()
+            with self.assertRaises(ValueError):
+                NORMALIZE.normalize(p, 1)
+            self.assertEqual(p.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                VERIFY.bounded_tar(p)
